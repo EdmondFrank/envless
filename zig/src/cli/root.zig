@@ -26,6 +26,8 @@
 
 const std = @import("std");
 
+const store_mod = @import("../store.zig");
+
 const init_cmd = @import("init.zig");
 const set_cmd = @import("set.zig");
 const get_cmd = @import("get.zig");
@@ -39,7 +41,11 @@ const backup_cmd = @import("backup.zig");
 pub const Context = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
-    cwd: []const u8, // owned
+    cwd: []const u8, // owned — real process working directory
+    /// Vault anchor directory: `$ENVLESS_ROOT` when set, else `cwd`. All
+    /// store operations (`.envless/`, `secrets/`) resolve against this.
+    /// Child processes spawned by `exec` still run in `cwd`.
+    vault_root: []const u8, // owned
     stdin: std.Io.File,
     stdout: std.Io.File,
     stderr: std.Io.File,
@@ -49,6 +55,7 @@ pub const Context = struct {
 
     pub fn deinit(self: *Context) void {
         self.allocator.free(self.cwd);
+        self.allocator.free(self.vault_root);
     }
 
     /// Create a buffered writer for stdout. Borrows `_out_buf` from self.
@@ -95,10 +102,13 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io, argv: []const []const u8, v
     const cwd_len = try std.process.currentPath(io, &cwd_buf);
     const cwd_owned = try allocator.dupe(u8, cwd_buf[0..cwd_len]);
 
+    const vault_root = try store_mod.resolveRoot(allocator, io);
+
     var ctx = Context{
         .allocator = allocator,
         .io = io,
         .cwd = cwd_owned,
+        .vault_root = vault_root,
         .stdin = std.Io.File.stdin(),
         .stdout = std.Io.File.stdout(),
         .stderr = std.Io.File.stderr(),
@@ -215,6 +225,7 @@ fn printUsage(ctx: *Context) !void {
     try w.interface.writeAll("  envless get DATABASE_URL --env=staging --confirm\n\n");
 
     try w.interface.print("{s}Environment variables:{s}\n", .{ b, r });
+    try w.interface.writeAll("  ENVLESS_ROOT       vault directory override — the dir holding .envless/ + secrets/ (default: cwd)\n");
     try w.interface.writeAll("  SOPS_AGE_KEY_FILE   path to the age identity file (default: .envless/identity.key)\n");
     try w.interface.writeAll("  EDITOR              editor used by interactive prompts (when applicable)\n");
     try w.interface.writeAll("  NO_COLOR            if set, disable ANSI colors in help output\n\n");

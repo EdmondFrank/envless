@@ -109,6 +109,8 @@ Practical implications:
 
 v0.3.x candidate: add optional `cwd` param to `set/get/list/migrate` so a single MCP server can target multiple envless repos. Until then, **one repo per MCP server**.
 
+**Update — `ENVLESS_ROOT` (v0.3.x):** every store operation (CLI `init/set/get/list/exec/migrate/backup`, MCP tools, daemon requests) now resolves its vault anchor via `store.resolveRoot`: `$ENVLESS_ROOT` when set (relative values join onto cwd, empty = unset), else the process cwd. This is the supported vault-directory override — set it in the MCP server's or daemon's environment to relocate `.envless/` + `secrets/` without changing directories. `exec` children still run in the real cwd; only the vault moves. `backup` skips its walk-up when the var is set (exit 64 if `.envless/identity.key` is missing there).
+
 ## Benchmark history storage
 
 Format: **JSONL** at `bench/history.jsonl` (one line = one bench run, keyed by `sha` + `timestamp`). Not SQLite, not per-SHA files-only.

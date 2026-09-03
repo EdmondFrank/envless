@@ -396,6 +396,13 @@ fn getCwd(a: std.mem.Allocator, io: std.Io) ![]u8 {
     return a.dupe(u8, buf[0..len]);
 }
 
+/// Vault root for store operations: `$ENVLESS_ROOT` when set, else the MCP
+/// server's cwd. Deliberately separate from `getCwd` — the child spawned by
+/// the `exec` tool must keep running in the server's real cwd.
+fn vaultRoot(a: std.mem.Allocator, io: std.Io) ![]u8 {
+    return store.resolveRoot(a, io);
+}
+
 // Detect a running daemon socket. Returns the path (owned by `a`) when a
 // socket exists and answers PING within ~100ms. Returns null otherwise.
 // Note: v1 only the MCP path uses this — CLI stays stateless per spec.
@@ -434,7 +441,7 @@ fn probeSocket(io: std.Io, path: []const u8) bool {
 
 fn callEnvs(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) ![]const u8 {
     _ = args;
-    const cwd = try getCwd(a, io);
+    const cwd = try vaultRoot(a, io);
     defer a.free(cwd);
 
     const secrets_dir = try std.fs.path.join(a, &.{ cwd, "secrets" });
@@ -471,7 +478,7 @@ fn callList(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
     const env_val = args.object.get("env") orelse return try toolErrorResponse(a, id, "env is required");
     if (env_val != .string) return try toolErrorResponse(a, id, "env must be a string");
 
-    const cwd = try getCwd(a, io);
+    const cwd = try vaultRoot(a, io);
     defer a.free(cwd);
 
     // Daemon routing.
@@ -561,7 +568,7 @@ fn callGet(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) !
         break :blk v.string;
     };
 
-    const cwd = try getCwd(a, io);
+    const cwd = try vaultRoot(a, io);
     defer a.free(cwd);
 
     // Use the store directly (not the daemon) so we have the full decrypted
@@ -622,7 +629,7 @@ fn callSet(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) !
     const value_val = args.object.get("value") orelse return try toolErrorResponse(a, id, "value is required");
     if (value_val != .string) return try toolErrorResponse(a, id, "value must be a string");
 
-    const cwd = try getCwd(a, io);
+    const cwd = try vaultRoot(a, io);
     defer a.free(cwd);
 
     if (daemonSocketIfAlive(a, io)) |sock| {
@@ -684,8 +691,12 @@ fn callExec(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
         cwd_for_child = c.string;
     }
 
-    // Read decrypted KV from the store rooted at cwd_owned (the MCP cwd).
-    const s = store.Store.init(a, io, cwd_owned);
+    // Read decrypted KV from the vault root ($ENVLESS_ROOT or the MCP cwd).
+    // The child cwd above intentionally stays the server's real cwd — the
+    // override relocates the vault, not where user commands run.
+    const vault_root = try vaultRoot(a, io);
+    defer a.free(vault_root);
+    const s = store.Store.init(a, io, vault_root);
     var kv = s.read(env_val.string) catch |err| {
         const msg = try std.fmt.allocPrint(a, "decrypt failed: {s}", .{@errorName(err)});
         return toolErrorResponse(a, id, msg);
@@ -811,11 +822,11 @@ fn callInit(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
             path = p.string;
         }
     }
-    var owned_cwd: ?[]u8 = null;
-    defer if (owned_cwd) |c| a.free(c);
+    var owned_root: ?[]u8 = null;
+    defer if (owned_root) |c| a.free(c);
     const root = if (path.len == 0) blk: {
-        const c = try getCwd(a, io);
-        owned_cwd = c;
+        const c = try vaultRoot(a, io);
+        owned_root = c;
         break :blk @as([]const u8, c);
     } else path;
 
@@ -848,7 +859,9 @@ fn callMigrate(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Valu
         keep = k.bool;
     }
 
-    const cwd = try getCwd(a, io);
+    // Vault anchor for the encrypted store. The plaintext source file is
+    // still read relative to the server's real cwd — it's a project artifact.
+    const cwd = try vaultRoot(a, io);
     defer a.free(cwd);
 
     const data = std.Io.Dir.cwd().readFileAlloc(io, file_val.string, a, .limited(16 * 1024 * 1024)) catch |err| {
@@ -897,7 +910,7 @@ fn callMigrate(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Valu
 
 fn callWhoami(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) ![]const u8 {
     _ = args;
-    const cwd = try getCwd(a, io);
+    const cwd = try vaultRoot(a, io);
     defer a.free(cwd);
 
     const s = store.Store.init(a, io, cwd);

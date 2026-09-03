@@ -73,6 +73,34 @@ pub fn findRepoRoot(allocator: std.mem.Allocator, io: std.Io, start_dir: []const
     }
 }
 
+/// Resolve the repo root for a backup run. When `$ENVLESS_ROOT` is set it is
+/// used directly (relative values resolve against `start_dir`) and we only
+/// validate that it actually contains `.envless/identity.key`. Otherwise we
+/// walk up from `start_dir` as usual — the walk itself proves the marker.
+/// Returns an owned path.
+pub fn resolveRepoRoot(allocator: std.mem.Allocator, io: std.Io, start_dir: []const u8) Error![]u8 {
+    const root: []u8 = blk: {
+        if (std.c.getenv(store_mod.ROOT_ENV)) |ptr| {
+            const val = std.mem.span(ptr);
+            if (val.len != 0) {
+                if (std.fs.path.isAbsolute(val)) {
+                    break :blk allocator.dupe(u8, val) catch return Error.OutOfMemory;
+                }
+                break :blk std.fs.path.join(allocator, &.{ start_dir, val }) catch return Error.OutOfMemory;
+            }
+        }
+        break :blk try findRepoRoot(allocator, io, start_dir);
+    };
+    errdefer allocator.free(root);
+
+    // An explicit root must still contain the identity marker so a bad
+    // ENVLESS_ROOT surfaces as NoEnvlessRoot (exit 64), not a tar/IO error.
+    const marker = std.fs.path.join(allocator, &.{ root, ".envless", "identity.key" }) catch return Error.OutOfMemory;
+    defer allocator.free(marker);
+    std.Io.Dir.cwd().access(io, marker, .{}) catch return Error.NoEnvlessRoot;
+    return root;
+}
+
 /// Iso8601 timestamp ("YYYY-MM-DDTHH:MM:SSZ") for the manifest. Owned slice.
 fn isoTimestamp(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
     const ts = std.Io.Timestamp.now(io, .real);

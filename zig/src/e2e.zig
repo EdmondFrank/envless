@@ -83,15 +83,46 @@ fn runEnvless(
     stdin_text: ?[]const u8,
     args: []const []const u8,
 ) !RunOut {
+    return runEnvlessEnv(allocator, bin, dir, stdin_text, args, &.{});
+}
+
+/// Like runEnvless, but `extra_env` KEY/VALUE pairs are layered on top of the
+/// inherited environment (used to test env-var contracts like ENVLESS_ROOT).
+fn runEnvlessEnv(
+    allocator: std.mem.Allocator,
+    bin: []const u8,
+    dir: ?[]const u8,
+    stdin_text: ?[]const u8,
+    args: []const []const u8,
+    extra_env: []const [2][]const u8,
+) !RunOut {
     const io = std.testing.io;
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(allocator);
     try argv.append(allocator, bin);
     try argv.appendSlice(allocator, args);
 
+    // Layer the extra vars over the inherited environment. Only build the
+    // map when needed — spawning with a null environ_map inherits as usual.
+    var env_map: ?std.process.Environ.Map = null;
+    defer if (env_map != null) env_map.?.deinit();
+    if (extra_env.len > 0) {
+        env_map = std.process.Environ.Map.init(allocator);
+        var i: usize = 0;
+        while (std.c.environ[i]) |entry_ptr| : (i += 1) {
+            const e = std.mem.span(entry_ptr);
+            const eq = std.mem.indexOfScalar(u8, e, '=') orelse continue;
+            env_map.?.put(e[0..eq], e[eq + 1 ..]) catch return error.OutOfMemory;
+        }
+        for (extra_env) |kv| {
+            env_map.?.put(kv[0], kv[1]) catch return error.OutOfMemory;
+        }
+    }
+
     var child = try std.process.spawn(io, .{
         .argv = argv.items,
         .cwd = if (dir) |d| if (d.len != 0) .{ .path = d } else .inherit else .inherit,
+        .environ_map = if (env_map != null) &env_map.? else null,
         .stdin = if (stdin_text != null) .pipe else .ignore,
         .stdout = .pipe,
         .stderr = .pipe,
@@ -150,6 +181,27 @@ fn runEnvlessOk(
     args: []const []const u8,
 ) !RunOut {
     var out = try runEnvless(allocator, bin, dir, stdin_text, args);
+    if (out.code != 0) {
+        std.debug.print(
+            "envless {s} (cwd={s}) exit={d}\n--- stdout ---\n{s}\n--- stderr ---\n{s}\n",
+            .{ argsToStr(args), dir orelse "", out.code, out.stdout, out.stderr },
+        );
+        out.deinit(allocator);
+        return error.EnvlessNonZeroExit;
+    }
+    return out;
+}
+
+/// Run envless with extra env vars and fail the test if exit != 0.
+fn runEnvlessEnvOk(
+    allocator: std.mem.Allocator,
+    bin: []const u8,
+    dir: ?[]const u8,
+    stdin_text: ?[]const u8,
+    args: []const []const u8,
+    extra_env: []const [2][]const u8,
+) !RunOut {
+    var out = try runEnvlessEnv(allocator, bin, dir, stdin_text, args, extra_env);
     if (out.code != 0) {
         std.debug.print(
             "envless {s} (cwd={s}) exit={d}\n--- stdout ---\n{s}\n--- stderr ---\n{s}\n",
@@ -1200,6 +1252,78 @@ test "backup: manifest schema_version + pubkey present" {
         if (std.mem.indexOf(u8, manifest, needle) == null) {
             std.debug.print("manifest missing {s}\n--- manifest ---\n{s}\n", .{ needle, manifest });
             return error.TestManifestShape;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ENVLESS_ROOT (vault directory override) e2e
+// ---------------------------------------------------------------------------
+
+test "ENVLESS_ROOT redirects the vault (init/set/get against override dir)" {
+    try skipIfMissing(&.{ "age-keygen", "sops" });
+    const a = testing.allocator;
+    const io = std.testing.io;
+
+    const bin = try resolveBin(a);
+    defer a.free(bin);
+
+    const project = try makeTmpDir(a);
+    defer a.free(project);
+    defer rmTreeAbs(project);
+    const vault = try makeTmpDir(a);
+    defer a.free(vault);
+    defer rmTreeAbs(vault);
+
+    const extra = [_][2][]const u8{.{ "ENVLESS_ROOT", vault }};
+
+    // init runs in `project` but must materialize the vault under `vault`.
+    {
+        var out = try runEnvlessEnvOk(a, bin, project, null, &.{"init"}, &extra);
+        defer out.deinit(a);
+    }
+
+    // The identity landed in the override dir, not the project.
+    const vault_identity = try std.fs.path.join(a, &.{ vault, ".envless", "identity.key" });
+    defer a.free(vault_identity);
+    std.Io.Dir.cwd().access(io, vault_identity, .{}) catch {
+        std.debug.print("identity.key missing under ENVLESS_ROOT: {s}\n", .{vault_identity});
+        return error.TestVaultNotRedirected;
+    };
+    const project_envless = try std.fs.path.join(a, &.{ project, ".envless" });
+    defer a.free(project_envless);
+    if (std.Io.Dir.cwd().access(io, project_envless, .{})) |_| {
+        return error.TestVaultLeakedIntoProject;
+    } else |_| {}
+
+    // set + get roundtrip — secrets land under vault/secrets.
+    {
+        var out = try runEnvlessEnvOk(a, bin, project, "sk-override-test", &.{ "set", "API_KEY" }, &extra);
+        defer out.deinit(a);
+    }
+    const vault_secrets = try std.fs.path.join(a, &.{ vault, "secrets", "dev.env.enc" });
+    defer a.free(vault_secrets);
+    std.Io.Dir.cwd().access(io, vault_secrets, .{}) catch {
+        std.debug.print("dev.env.enc missing under ENVLESS_ROOT: {s}\n", .{vault_secrets});
+        return error.TestVaultNotRedirected;
+    };
+
+    {
+        var out = try runEnvlessEnvOk(a, bin, project, null, &.{ "get", "API_KEY", "--confirm" }, &extra);
+        defer out.deinit(a);
+        if (std.mem.indexOf(u8, out.stdout, "sk-override-test") == null) {
+            std.debug.print("get via ENVLESS_ROOT missing value:\nstdout={s}\nstderr={s}\n", .{ out.stdout, out.stderr });
+            return error.TestMissingSecretValue;
+        }
+    }
+
+    // Isolation: without the override, the project itself has no vault.
+    {
+        var out = try runEnvless(a, bin, project, null, &.{ "get", "API_KEY", "--confirm" });
+        defer out.deinit(a);
+        if (out.code == 0) {
+            std.debug.print("get without ENVLESS_ROOT should fail (no vault in project):\nstdout={s}\nstderr={s}\n", .{ out.stdout, out.stderr });
+            return error.TestExpectedFailure;
         }
     }
 }

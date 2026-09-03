@@ -67,7 +67,10 @@ Edit your project's `.mcp.json` (or use the global
 After reloading, the agent gains 8 new tools prefixed with `envless__`
 (`envless__envs`, `envless__list`, `envless__get`, …). They run in
 whichever directory you launched Claude Code from — the same place
-your `.envless/identity.key` lives.
+your `.envless/identity.key` lives. To anchor the MCP server at a
+different vault, set `ENVLESS_ROOT` in the server's environment (the
+directory holding `.envless/` + `secrets/`); the store paths move but
+`exec` children still run in the launch directory.
 
 ### Codex (OpenAI's CLI agent)
 

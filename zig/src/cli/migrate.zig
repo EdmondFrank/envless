@@ -41,7 +41,7 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
     };
     defer envparse.freeEntries(ctx.allocator, entries);
 
-    const s = store.Store.init(ctx.allocator, ctx.io, ctx.cwd);
+    const s = store.Store.init(ctx.allocator, ctx.io, ctx.vault_root);
 
     // Read existing (preserves keys for the target env).
     var existing = s.read(env) catch |err| {

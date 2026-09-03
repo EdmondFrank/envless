@@ -15,7 +15,7 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
         return 2;
     }
 
-    const s = store.Store.init(ctx.allocator, ctx.io, ctx.cwd);
+    const s = store.Store.init(ctx.allocator, ctx.io, ctx.vault_root);
     s.initStore() catch |err| {
         try ctx.errPrint("envless: init: {s}\n", .{@errorName(err)});
         return 1;

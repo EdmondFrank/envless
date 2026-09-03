@@ -63,13 +63,13 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
         return 2;
     }
 
-    // Resolve the repo root by walking up from cwd until .envless/identity.key
-    // is found. This is what makes `envless backup` work from any subdirectory
-    // of the repo.
-    const repo_root = backup_mod.findRepoRoot(ctx.allocator, ctx.io, ctx.cwd) catch |err| switch (err) {
+    // Resolve the repo root: $ENVLESS_ROOT when set, else walk up from cwd
+    // until .envless/identity.key is found. The walk-up is what makes
+    // `envless backup` work from any subdirectory of the repo.
+    const repo_root = backup_mod.resolveRepoRoot(ctx.allocator, ctx.io, ctx.cwd) catch |err| switch (err) {
         backup_mod.Error.NoEnvlessRoot => {
             try ctx.errWriteAll(
-                "envless: backup: no .envless/identity.key found in current directory or any parent\n",
+                "envless: backup: .envless/identity.key not found (no ENVLESS_ROOT set; walked up from cwd without a match)\n",
             );
             return 64;
         },
@@ -173,8 +173,9 @@ fn printHelp(ctx: *root.Context) !void {
     try w.interface.writeAll("  any storage destination. --include-identity opts in to including\n");
     try w.interface.writeAll("  the secret key; requires interactive confirmation, or --yes in a\n");
     try w.interface.writeAll("  non-TTY context.\n\n");
-    try w.interface.writeAll("  envless backup walks up from cwd looking for .envless/identity.key\n");
-    try w.interface.writeAll("  to resolve the repo root, so it works from any subdirectory.\n\n");
+    try w.interface.writeAll("  envless backup resolves the repo root from $ENVLESS_ROOT when set, else\n");
+    try w.interface.writeAll("  walks up from cwd looking for .envless/identity.key, so it works from any\n");
+    try w.interface.writeAll("  subdirectory.\n\n");
 
     try w.interface.print("{s}Flags:{s}\n", .{ b, r });
     try w.interface.writeAll("  --output PATH         write tarball to PATH ('-' or omitted = stdout)\n");

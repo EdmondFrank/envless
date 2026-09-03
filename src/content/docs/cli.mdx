@@ -449,8 +449,8 @@ envless exec -- ./deploy.sh
 
 ## Environment variables
 
-`envless` is configured almost entirely by files and flags. It reads
-exactly one external env var, sets one for child processes (`sops`
+`envless` is configured almost entirely by files and flags. It reads a
+small set of external env vars, sets one for child processes (`sops`
 decryption), and forwards every variable in the parent's environment
 into `exec` children.
 
@@ -458,11 +458,35 @@ into `exec` children.
 
 | Variable | Read by | Purpose |
 |---|---|---|
-| `PATH` | OS / `std.process.Child` | Locating `age-keygen` and `sops`. Standard PATH-search semantics. |
+| `ENVLESS_ROOT` | every store operation (CLI, MCP, daemon) | Vault directory override — the directory holding `.envless/` + `secrets/`. Defaults to the process cwd. Relative values resolve against the cwd; empty = unset. |
+| `PATH` | OS / `std.process.spawn` | Locating `age-keygen` and `sops`. Standard PATH-search semantics. |
+| `ENVLESS_LAUNCHD_LABEL` | `envless daemon install` (macOS) | LaunchAgent label override (used by tests so CI doesn't fight a developer's real install). |
+| `ENVLESS_SYSTEMD_UNIT` | `envless daemon install` (Linux) | systemd user-unit name override (same rationale). |
 
-That is the entire intentional read set in v0.0.1. Anything else the
-Zig stdlib touches (`HOME`, `TMPDIR`) is incidental and not part of
-the contract.
+Anything else the Zig stdlib touches (`HOME`, `TMPDIR`) is incidental
+and not part of the contract.
+
+### Relocating the vault with `ENVLESS_ROOT`
+
+By default every subcommand anchors the vault at the current working
+directory: `<cwd>/.envless/` for identity + recipients, `<cwd>/secrets/`
+for the encrypted env files. `ENVLESS_ROOT` repoints that anchor — keep
+the vault outside the working tree, or operate on a vault from any
+directory:
+
+```bash
+ENVLESS_ROOT=~/vaults/my-app envless init
+echo "sk-prod-real" | ENVLESS_ROOT=~/vaults/my-app envless set OPENAI_API_KEY --env=prod
+ENVLESS_ROOT=~/vaults/my-app envless exec --env=prod -- ./deploy.sh
+ENVLESS_ROOT=~/vaults/my-app envless backup --output backup.tar.gz
+```
+
+The override applies to `init`, `set`, `get`, `list`, `exec`,
+`migrate`, and `backup`, and to the store paths of the MCP server and
+the daemon (set it in that process's environment). `exec` children
+still run in the real working directory — only the vault moves.
+`backup` skips its cwd walk-up when `ENVLESS_ROOT` is set and fails
+with exit 64 if the override does not contain `.envless/identity.key`.
 
 ### Set by envless (for child processes)
 

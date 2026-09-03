@@ -283,10 +283,12 @@ fn streamWriteAll(io: std.Io, stream: std.Io.net.Stream, data: []const u8) !void
     try w.interface.writeAll(data);
 }
 
+/// Vault root for this request: `$ENVLESS_ROOT` when set, else the daemon
+/// process's cwd. (Requests don't carry a cwd; the daemon process anchors
+/// the vault, so a supervisor unit for a specific repo can pin it via the
+/// ENVLESS_ROOT env var.)
 fn cwdAlloc(a: std.mem.Allocator, io: std.Io) ![]u8 {
-    var buf: [4096]u8 = undefined;
-    const len = try std.process.currentPath(io, &buf);
-    return a.dupe(u8, buf[0..len]);
+    return store.resolveRoot(a, io);
 }
 
 fn cacheKey(a: std.mem.Allocator, root: []const u8, env: []const u8) ![]u8 {

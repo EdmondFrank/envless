@@ -30,6 +30,34 @@ pub const Error = error{
     OutOfMemory,
 } || sops.Error;
 
+/// Env var that overrides the vault anchor directory: the directory that
+/// contains `.envless/` (identity, recipients) and `secrets/`. When set, it
+/// takes precedence over the process cwd for every CLI/MCP/daemon store
+/// operation. Relative values resolve against the process cwd; an empty
+/// value is treated as unset.
+pub const ROOT_ENV = "ENVLESS_ROOT";
+
+/// resolveRoot returns the directory the vault is anchored at: `$ENVLESS_ROOT`
+/// when set, otherwise the process working directory. Relative overrides are
+/// joined onto the process cwd. Caller owns the returned slice. This is the
+/// single resolution point shared by the CLI, the MCP server, and the daemon.
+pub fn resolveRoot(allocator: std.mem.Allocator, io: std.Io) ![]u8 {
+    if (std.c.getenv(ROOT_ENV)) |ptr| {
+        const val = std.mem.span(ptr);
+        if (val.len != 0) {
+            if (std.fs.path.isAbsolute(val)) {
+                return allocator.dupe(u8, val);
+            }
+            var cwd_buf: [4096]u8 = undefined;
+            const cwd_len = try std.process.currentPath(io, &cwd_buf);
+            return std.fs.path.join(allocator, &.{ cwd_buf[0..cwd_len], val });
+        }
+    }
+    var cwd_buf: [4096]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    return allocator.dupe(u8, cwd_buf[0..cwd_len]);
+}
+
 pub const Store = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -538,4 +566,108 @@ test "set/get roundtrip through symlinked .envless" {
     defer r.deinit();
     try testing.expect(r.found);
     try testing.expectEqualStrings("sk-symlink-test", r.value);
+}
+
+// --------------------- ENVLESS_ROOT resolution tests -------------------------
+
+// libc env manipulation for the tests below (std.c does not export
+// setenv/unsetenv; the binary links libc, so the symbols are available).
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+/// Temporarily unset ENVLESS_ROOT, restoring the prior value (if any) when
+/// the returned token is freed. Freed via the same allocator.
+const SavedRootEnv = struct {
+    saved: ?[:0]const u8,
+
+    fn unset(a: std.mem.Allocator) !SavedRootEnv {
+        if (std.c.getenv(ROOT_ENV)) |ptr| {
+            const copy = try a.dupeZ(u8, std.mem.span(ptr));
+            _ = unsetenv(ROOT_ENV);
+            return .{ .saved = copy };
+        }
+        return .{ .saved = null };
+    }
+
+    fn restore(self: SavedRootEnv, a: std.mem.Allocator) void {
+        if (self.saved) |s| {
+            _ = setenv(ROOT_ENV, s.ptr, 1);
+            a.free(s);
+        } else {
+            _ = unsetenv(ROOT_ENV);
+        }
+    }
+};
+
+test "resolveRoot returns cwd when ENVLESS_ROOT is unset" {
+    const a = testing.allocator;
+    const io = std.testing.io;
+
+    const env = try SavedRootEnv.unset(a);
+    defer env.restore(a);
+
+    const root = try resolveRoot(a, io);
+    defer a.free(root);
+
+    var cwd_buf: [4096]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    try testing.expectEqualStrings(cwd_buf[0..cwd_len], root);
+}
+
+test "resolveRoot honors absolute ENVLESS_ROOT" {
+    const a = testing.allocator;
+    const io = std.testing.io;
+
+    const env = try SavedRootEnv.unset(a);
+    defer env.restore(a);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var _path_buf: [4096]u8 = undefined;
+    const _path_len = try tmp.dir.realPath(io, &_path_buf);
+    const want = try a.dupeZ(u8, _path_buf[0.._path_len]);
+    defer a.free(want);
+
+    _ = setenv(ROOT_ENV, want.ptr, 1);
+
+    const root = try resolveRoot(a, io);
+    defer a.free(root);
+    try testing.expectEqualStrings(_path_buf[0.._path_len], root);
+}
+
+test "resolveRoot joins relative ENVLESS_ROOT onto cwd" {
+    const a = testing.allocator;
+    const io = std.testing.io;
+
+    const env = try SavedRootEnv.unset(a);
+    defer env.restore(a);
+
+    const rel = try a.dupeZ(u8, "some-vault-dir");
+    defer a.free(rel);
+    _ = setenv(ROOT_ENV, rel.ptr, 1);
+
+    const root = try resolveRoot(a, io);
+    defer a.free(root);
+
+    var cwd_buf: [4096]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    try testing.expect(std.mem.startsWith(u8, root, cwd_buf[0..cwd_len]));
+    try testing.expect(std.mem.endsWith(u8, root, "/some-vault-dir"));
+}
+
+test "resolveRoot treats empty ENVLESS_ROOT as unset" {
+    const a = testing.allocator;
+    const io = std.testing.io;
+
+    const env = try SavedRootEnv.unset(a);
+    defer env.restore(a);
+
+    _ = setenv(ROOT_ENV, "", 1);
+
+    const root = try resolveRoot(a, io);
+    defer a.free(root);
+
+    var cwd_buf: [4096]u8 = undefined;
+    const cwd_len = try std.process.currentPath(io, &cwd_buf);
+    try testing.expectEqualStrings(cwd_buf[0..cwd_len], root);
 }
