@@ -45,6 +45,14 @@ fn skipIfMissing(comptime bins: []const []const u8) !void {
     }
 }
 
+/// Skip the current test when the host is not Linux. The daemon e2e
+/// (unix-socket accept loop, SIGTERM lifecycle, buffered stream replies) is
+/// only exercised on Linux; on macOS hosts it would hang, so `zig build e2e`
+/// skips it cleanly instead.
+fn skipIfNotLinux() !void {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+}
+
 fn lookPath(allocator: std.mem.Allocator, bin: []const u8) !bool {
     const path_ptr = std.c.getenv("PATH") orelse return false;
     const path_env = std.mem.span(path_ptr);
@@ -919,10 +927,13 @@ test "TestE2E_McpSetGetListRoundtrip" {
 }
 
 // ---------------------------------------------------------------------------
-// Daemon E2E (Linux-only by default — macOS Tahoe blocks Zig 0.13 locally).
+// Daemon E2E (Linux-only — skipped on macOS/other hosts via skipIfNotLinux).
 // ---------------------------------------------------------------------------
 
 test "TestE2E_DaemonPingAndList" {
+    // Skip on non-Linux hosts (e.g. macOS): the daemon's socket lifecycle is
+    // Linux-verified only and blocks on a Mac.
+    try skipIfNotLinux();
     // Daemon e2e shells out to age-keygen+sops via the cached decrypt path.
     try skipIfMissing(&.{ "age-keygen", "sops" });
     const a = testing.allocator;
