@@ -29,11 +29,43 @@ Both installed at project scope via:
 
 5. **rtk is not a skill.** Never appears in the skills list. Invoked only as a Bash prefix per the rules in `CLAUDE.md`.
 
-## Zig toolchain — 0.16.0 migration
+## Zig toolchain — 0.17.0
 
-The Zig codebase is pinned to **0.16.0** (`zig/.zigversion`). The codebase was migrated from 0.13.0 → 0.16.0, which resolved the macOS 26 Tahoe linker errors (0.13.0's bundled `libSystem.tbd` lacked symbols that Tahoe's SDK exposes).
+The Zig codebase is pinned to **0.17.0** (`zig/.zigversion`). History: 0.13.0 → 0.16.0
+(unified `std.Io`, which resolved the macOS 26 Tahoe linker errors — 0.13.0's bundled
+`libSystem.tbd` lacked symbols that Tahoe's SDK exposes) → 0.17.0 (Configurer/Maker
+split, SoA type reflection, `@backingInt`).
 
-### What changed in the migration
+### What changed in the 0.17 bump
+
+- `b.pathFromRoot(...)` → `b.root.access(io, sub_path, .{})` — the build root is a `Cache.Path`
+- `if (b.args) |a| run_cmd.addArgs(a)` → `run_cmd.addPassthruArgs()`
+- `b.getInstallPath(.bin, …)` removed — the install prefix is only known at make time, so
+  `build.zig` injects an absolute binary path as a `build_options` string (`bin_path`) and
+  `e2e.zig` reads it (`BIN` still wins when set)
+- `allocator.dupeZ` → `allocator.dupeSentinel(u8, s, 0)`
+- `zig fmt` rewrites `@intFromEnum` / `@enumFromInt` → `@backingInt` / `@fromBackingInt`
+- release checksums: `sha256sum` / `shasum -a 256` already emit `<hex>  <name>`, so the
+  `awk` re-format was dropped
+
+### Rot fixed in the same pass (already broken on 0.16)
+
+`src/systemd.zig` and the `.linux` arm of `src/cli/daemon.zig` are only analyzed when
+cross-compiling for Linux, so they had drifted since 0.13: `std.fs.cwd()`,
+`std.fs.selfExePath`, `std.process.Child.run`, plus a stale arity for
+`systemd.install/uninstall/status`. Ported to `std.Io.Dir.*`, `std.process.run` and
+`std.process.executablePath`; `systemd.*` now takes `(allocator, io, writer, home,
+xdg_config, unit_override[, exe_path_override])` like `launchd.*`.
+
+A real-run smoke test (macOS + a Linux container) also caught this: `streamWriteAll` in
+`daemon.zig` / `mcp.zig` — and the e2e daemon client — wrote into a buffered `Io.Writer` and
+returned without `flush()`, so `PING` / `LIST` / `GET` replies never reached clients. The
+daemon/MCP socket path is only exercised by the Linux-gated e2e, so it went unnoticed since
+0.16. They now call `try w.interface.flush();`.
+
+### 0.16 migration notes (historical)
+
+#### What changed in the 0.16 migration
 
 - `std.fs.*` → `std.Io.Dir.*` / `std.Io.File.*` (unified I/O interface)
 - `std.process.Child` → `std.process.spawn` / `std.process.run`
@@ -47,7 +79,7 @@ The Zig codebase is pinned to **0.16.0** (`zig/.zigversion`). The codebase was m
 - Writer/Reader pattern: `file.writer()` → `file.writer(io, &buf)` + `.interface` + `.flush()`
 - `.Exited` → `.exited`, `.Signal` → `.signal` (lowercase enum variants)
 
-### Gotchas fixed during migration
+#### Gotchas fixed during the 0.16 migration
 
 1. **`ipc.socketPath` mkdir** — `createDirPath` was commented out ("io not available here yet"). Fixed by threading `io` through `socketPath`.
 2. **`daemon.handleClient` buffer** — Was 4096-byte fixed stack buffer; large IPC requests (>4KB) returned `StreamTooLong`. Fixed with 1MB heap-allocated buffer.
@@ -57,7 +89,9 @@ The Zig codebase is pinned to **0.16.0** (`zig/.zigversion`). The codebase was m
 
 ### Local builds
 
-`zig build` and `zig build test` work natively on macOS 26 (Tahoe) with Zig 0.16.0. No Docker/OrbStack workaround needed.
+`zig build`, `zig build test`, `zig build e2e` and `zig build release` work
+natively on macOS 26 (Tahoe) with Zig 0.17.0. No Docker/OrbStack workaround
+needed.
 
 ## Bash exception: bench/run.sh
 

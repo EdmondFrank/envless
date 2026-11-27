@@ -10,7 +10,7 @@ surface: getting set up, writing tests that fit, and cutting a release.
 
 ### Prerequisites
 
-- **Zig 0.16.0** — pinned in `zig/.zigversion`. Install from
+- **Zig 0.17.0** — pinned in `zig/.zigversion`. Install from
   [ziglang.org/download](https://ziglang.org/download/).
 - **age** ≥ 1.2 — `brew install age` / `apt install age`
 - **sops** ≥ 3.9 — install from
@@ -40,7 +40,7 @@ at `zig-out/bin/envless`. For an optimised build pass
 .
 ├── zig/
 │   ├── build.zig                   # build graph (run, test, e2e, release)
-│   ├── .zigversion                 # pinned Zig version (0.16.0)
+│   ├── .zigversion                 # pinned Zig version (0.17.0)
 │   └── src/
 │       ├── main.zig                # entrypoint (24 LOC)
 │       ├── cli/                    # hand-rolled subcommand dispatcher
@@ -126,9 +126,9 @@ GH Pages deploys are handled by [`.github/workflows/docs.yml`][gh-docs-yml].
 
 ### macOS notes
 
-Zig 0.16.0 links cleanly on macOS 26 (Tahoe). The previous 0.13.0
-linker failure (`undefined symbol: _arc4random_buf`, etc.) is
-resolved by the 0.16 stdlib's updated libSystem ABI. No special
+Zig 0.17.0 links cleanly on macOS 26 (Tahoe). The 0.13.0 linker failure
+(`undefined symbol: _arc4random_buf`, etc.) was resolved by the 0.16
+stdlib's updated libSystem ABI and stays fixed in 0.17. No special
 workarounds are needed — build natively with `zig build`.
 
 ## Testing
@@ -246,7 +246,7 @@ The pipeline ([`.github/workflows/release.yml`][gh-release-yml])
 triggers on `push: tags: ['v*']`:
 
 1. Check out at depth 0.
-2. Set up Zig 0.16.0 (`goto-bus-stop/setup-zig@v2`).
+2. Set up Zig 0.17.0 (`goto-bus-stop/setup-zig@v2`).
 3. Run `zig build release -Dversion=${{ github.ref_name }}` from
    `zig/`. This cross-builds the binary for the four release targets
    (`x86_64-linux-gnu`, `aarch64-linux-gnu`, `x86_64-macos`,

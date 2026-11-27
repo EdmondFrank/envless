@@ -14,26 +14,25 @@
 
 const std = @import("std");
 const testing = std.testing;
+const build_options = @import("build_options");
 
 // ---------------------------------------------------------------------------
 // Harness helpers
 // ---------------------------------------------------------------------------
 
 /// Resolve the envless binary path. Order of precedence:
-///   1. `BIN` env var — absolute path, used by `zig build e2e` and by
-///      contributors who built the binary outside the build graph.
-///   2. `zig-out/bin/envless` relative to the current working directory —
-///      this is where `b.installArtifact` puts it when the build is rooted
-///      at `zig/`, which is the case under `zig build`.
+///   1. `BIN` env var — absolute path, for contributors who built the binary
+///      outside the build graph.
+///   2. `build_options.bin_path` — absolute path to the installed binary,
+///      injected by `zig build e2e`.
 ///
 /// Returns an owned slice the caller must free.
 fn resolveBin(allocator: std.mem.Allocator) ![]u8 {
     if (std.c.getenv("BIN")) |bin_ptr| {
         return try allocator.dupe(u8, std.mem.span(bin_ptr));
     }
-    // Fallback: cwd-relative path. The zig build runs the test from the
-    // zig/ subdirectory; the installed binary is at zig-out/bin/envless.
-    return try allocator.dupe(u8, "zig-out/bin/envless");
+    // Fallback: absolute install path injected by the build script.
+    return try allocator.dupe(u8, build_options.bin_path);
 }
 
 /// Skip the current test if any of `bins` is not on PATH.
@@ -1015,6 +1014,7 @@ test "TestE2E_DaemonPingAndList" {
         var w_buf: [64]u8 = undefined;
         var w = stream.writer(io, &w_buf);
         try w.interface.writeAll("PING\n");
+        try w.interface.flush();
         var r_buf: [128]u8 = undefined;
         var sr = stream.reader(io, &r_buf);
         const n = try sr.interface.readSliceShort(&r_buf);
@@ -1031,6 +1031,7 @@ test "TestE2E_DaemonPingAndList" {
         var w_buf: [64]u8 = undefined;
         var w = stream.writer(io, &w_buf);
         try w.interface.writeAll("LIST\tdev\n");
+        try w.interface.flush();
         var r_buf: [4096]u8 = undefined;
         var sr = stream.reader(io, &r_buf);
         const n = try sr.interface.readSliceShort(&r_buf);

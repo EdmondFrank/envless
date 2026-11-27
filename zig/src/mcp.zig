@@ -274,7 +274,7 @@ fn buildToolsListResponse(a: std.mem.Allocator, id: json.Value) ![]const u8 {
     const envs_schema = try objectSchema(a, try obj(a, &.{}), null);
 
     // list: {env}
-    const list_props = try obj(a, &.{ .{ "env", env_str_prop } });
+    const list_props = try obj(a, &.{.{ "env", env_str_prop }});
     const list_schema = try objectSchema(a, list_props, try arr(a, &.{str("env")}));
 
     // get: {env, key, confirm:true}
@@ -329,7 +329,7 @@ fn buildToolsListResponse(a: std.mem.Allocator, id: json.Value) ![]const u8 {
         .{ "type", str("string") },
         .{ "description", str("Repo root to initialize. Defaults to MCP server's cwd.") },
     });
-    const init_props = try obj(a, &.{ .{ "path", path_prop } });
+    const init_props = try obj(a, &.{.{ "path", path_prop }});
     const init_schema = try objectSchema(a, init_props, null);
 
     // migrate: {file, env, keep?}
@@ -361,7 +361,7 @@ fn buildToolsListResponse(a: std.mem.Allocator, id: json.Value) ![]const u8 {
         try toolDescriptor(a, "migrate", "Encrypt a plaintext .env file into envless and gitignore it.", migrate_schema),
         try toolDescriptor(a, "whoami", "Return the local identity pubkey and recipient count.", whoami_schema),
     });
-    const result = try obj(a, &.{ .{ "tools", tools } });
+    const result = try obj(a, &.{.{ "tools", tools }});
     return try okResponse(a, id, result);
 }
 
@@ -466,7 +466,7 @@ fn callEnvs(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
         const name = entry.name[0 .. entry.name.len - ".env.enc".len];
         try list.append(str(try a.dupe(u8, name)));
     }
-    const payload = try obj(a, &.{ .{ "envs", json.Value{ .array = list } } });
+    const payload = try obj(a, &.{.{ "envs", json.Value{ .array = list } }});
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);
 }
@@ -499,7 +499,7 @@ fn callList(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
     defer r.deinit();
     var list = json.Array.init(a);
     for (r.keys) |k| try list.append(str(try a.dupe(u8, k)));
-    const payload = try obj(a, &.{ .{ "keys", json.Value{ .array = list } } });
+    const payload = try obj(a, &.{.{ "keys", json.Value{ .array = list } }});
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);
 }
@@ -518,6 +518,7 @@ fn streamWriteAll(io: std.Io, stream: std.Io.net.Stream, data: []const u8) !void
     var w_buf: [4096]u8 = undefined;
     var w = stream.writer(io, &w_buf);
     try w.interface.writeAll(data);
+    try w.interface.flush();
 }
 
 fn readDaemonOkPayload(a: std.mem.Allocator, io: std.Io, stream: *std.Io.net.Stream) ![]const u8 {
@@ -597,7 +598,7 @@ fn callGet(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) !
         }
     }
 
-    const payload = try obj(a, &.{ .{ "value", str(try a.dupe(u8, r.value)) } });
+    const payload = try obj(a, &.{.{ "value", str(try a.dupe(u8, r.value)) }});
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);
 }
@@ -635,7 +636,7 @@ fn callSet(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) !
     if (daemonSocketIfAlive(a, io)) |sock| {
         defer a.free(sock);
         if (sendDaemonSet(a, io, sock, env_val.string, key_val.string, value_val.string)) {
-            const payload = try obj(a, &.{ .{ "ok", boolean(true) } });
+            const payload = try obj(a, &.{.{ "ok", boolean(true) }});
             const text = try jsonStrAlloc(a, payload);
             return toolTextResponse(a, id, text);
         } else |_| {}
@@ -646,7 +647,7 @@ fn callSet(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) !
         const msg = try std.fmt.allocPrint(a, "set failed: {s}", .{@errorName(err)});
         return toolErrorResponse(a, id, msg);
     };
-    const payload = try obj(a, &.{ .{ "ok", boolean(true) } });
+    const payload = try obj(a, &.{.{ "ok", boolean(true) }});
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);
 }
@@ -799,7 +800,7 @@ fn runExecWithTimeout(
     var exit_code: i64 = -1;
     switch (term) {
         .exited => |c| exit_code = @as(i64, c),
-        .signal => |sig| exit_code = -(@as(i64, @intCast(@intFromEnum(sig)))),
+        .signal => |sig| exit_code = -(@as(i64, @intCast(@backingInt(sig)))),
         else => exit_code = -1,
     }
 
@@ -840,7 +841,7 @@ fn callInit(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
         return toolErrorResponse(a, id, msg);
     };
     defer a.free(pubkey);
-    const payload = try obj(a, &.{ .{ "pubkey", str(try a.dupe(u8, pubkey)) } });
+    const payload = try obj(a, &.{.{ "pubkey", str(try a.dupe(u8, pubkey)) }});
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);
 }
@@ -901,7 +902,7 @@ fn callMigrate(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Valu
         std.Io.Dir.cwd().deleteFile(io, file_val.string) catch {};
     }
 
-    const payload = try obj(a, &.{ .{ "count", int(@as(i64, @intCast(entries.len))) } });
+    const payload = try obj(a, &.{.{ "count", int(@as(i64, @intCast(entries.len))) }});
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);
 }
@@ -1056,7 +1057,7 @@ test "handleLine: tools/call envs in empty cwd returns []" {
     defer a.free(cwd_save);
     var _path_buf: [4096]u8 = undefined;
     const _path_len = try tmp.dir.realPath(std.testing.io, &_path_buf);
-    const tmp_abs = try a.dupeZ(u8, _path_buf[0.._path_len]);
+    const tmp_abs = try a.dupeSentinel(u8, _path_buf[0.._path_len], 0);
     defer a.free(tmp_abs);
     _ = std.c.chdir(tmp_abs.ptr);
     defer _ = std.c.chdir(cwd_save.ptr);

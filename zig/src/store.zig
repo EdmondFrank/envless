@@ -582,7 +582,7 @@ const SavedRootEnv = struct {
 
     fn unset(a: std.mem.Allocator) !SavedRootEnv {
         if (std.c.getenv(ROOT_ENV)) |ptr| {
-            const copy = try a.dupeZ(u8, std.mem.span(ptr));
+            const copy = try a.dupeSentinel(u8, std.mem.span(ptr), 0);
             _ = unsetenv(ROOT_ENV);
             return .{ .saved = copy };
         }
@@ -625,7 +625,7 @@ test "resolveRoot honors absolute ENVLESS_ROOT" {
     defer tmp.cleanup();
     var _path_buf: [4096]u8 = undefined;
     const _path_len = try tmp.dir.realPath(io, &_path_buf);
-    const want = try a.dupeZ(u8, _path_buf[0.._path_len]);
+    const want = try a.dupeSentinel(u8, _path_buf[0.._path_len], 0);
     defer a.free(want);
 
     _ = setenv(ROOT_ENV, want.ptr, 1);
@@ -642,7 +642,7 @@ test "resolveRoot joins relative ENVLESS_ROOT onto cwd" {
     const env = try SavedRootEnv.unset(a);
     defer env.restore(a);
 
-    const rel = try a.dupeZ(u8, "some-vault-dir");
+    const rel = try a.dupeSentinel(u8, "some-vault-dir", 0);
     defer a.free(rel);
     _ = setenv(ROOT_ENV, rel.ptr, 1);
 

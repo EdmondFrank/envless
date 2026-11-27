@@ -221,8 +221,7 @@ pub fn install(
     }
 }
 
-pub fn uninstall(a: std.mem.Allocator, io: std.Io,
-    writer: *std.Io.File.Writer, home: []const u8, label_override: ?[]const u8) !void {
+pub fn uninstall(a: std.mem.Allocator, io: std.Io, writer: *std.Io.File.Writer, home: []const u8, label_override: ?[]const u8) !void {
     const label = pickLabel(label_override);
     const paths = try computePaths(a, home, label);
     if (!plistExists(io, paths)) {
@@ -253,8 +252,7 @@ pub fn uninstall(a: std.mem.Allocator, io: std.Io,
     try writer.interface.print("[launchd] removed {s}\n", .{paths.plist_abs});
 }
 
-pub fn status(a: std.mem.Allocator, io: std.Io,
-    writer: *std.Io.File.Writer, home: []const u8, label_override: ?[]const u8) !void {
+pub fn status(a: std.mem.Allocator, io: std.Io, writer: *std.Io.File.Writer, home: []const u8, label_override: ?[]const u8) !void {
     const label = pickLabel(label_override);
     const paths = try computePaths(a, home, label);
     const present = plistExists(io, paths);
@@ -285,8 +283,7 @@ pub fn status(a: std.mem.Allocator, io: std.Io,
 /// socket and connecting (the daemon doesn't expose a STOP op — the signal
 /// handler is the supported shutdown path). We fall back to the supervisor's
 /// stop path when available.
-pub fn stopRunning(a: std.mem.Allocator, io: std.Io,
-    writer: *std.Io.File.Writer, home: []const u8) !void {
+pub fn stopRunning(a: std.mem.Allocator, io: std.Io, writer: *std.Io.File.Writer, home: []const u8) !void {
     _ = a;
     _ = io;
     _ = writer;

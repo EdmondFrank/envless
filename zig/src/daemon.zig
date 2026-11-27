@@ -281,6 +281,7 @@ fn streamWriteAll(io: std.Io, stream: std.Io.net.Stream, data: []const u8) !void
     var w_buf: [4096]u8 = undefined;
     var w = stream.writer(io, &w_buf);
     try w.interface.writeAll(data);
+    try w.interface.flush();
 }
 
 /// Vault root for this request: `$ENVLESS_ROOT` when set, else the daemon
@@ -580,7 +581,7 @@ fn serveExec(a: std.mem.Allocator, io: std.Io, cache: *Cache, stream: std.Io.net
     var exit_code: i64 = -1;
     switch (term) {
         .exited => |c| exit_code = @as(i64, c),
-        .signal => |sig| exit_code = -(@as(i64, @intCast(@intFromEnum(sig)))),
+        .signal => |sig| exit_code = -(@as(i64, @intCast(@backingInt(sig)))),
         else => exit_code = -1,
     }
     var buf: std.ArrayList(u8) = .empty;

@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — envless System Design
 
-> **Version:** v0.0.1 (pre-1.0) · **Zig:** 0.16.0 · **License:** Apache-2.0
+> **Version:** v0.0.1 (pre-1.0) · **Zig:** 0.17.0 · **License:** Apache-2.0
 
 ## 1. System Overview
 
@@ -245,10 +245,12 @@ KEY2=value2          --input-type dotenv       KEY2: [AES-GCM ciphertext]
 | Shell injection via sops    | Attacker-controlled env var values  | `std.process.run` + `Environ.Map` (no `sh -c`)              |
 | Agent transcripts           | Secrets leaked to LLM context       | `exec` injects into child env, never stdout                 |
 
-## 5. Zig 0.16 I/O Architecture
+## 5. Zig 0.17 I/O Architecture
 
 The codebase was migrated from Zig 0.13.0 to 0.16.0, adopting the
-unified `std.Io` interface. Key architectural patterns:
+unified `std.Io` interface, then bumped to 0.17.0 (build-system split,
+`@backingInt`, allocator `print`) with no further I/O changes. Key
+architectural patterns:
 
 ### 5.1 Unified I/O (`std.Io`)
 
@@ -262,7 +264,7 @@ defer f.close();
 var buf: [4096]u8 = undefined;
 const n = try f.read(&buf);
 
-// After (0.16): unified I/O with explicit buffers
+// After (0.16+, unchanged in 0.17): unified I/O with explicit buffers
 const io = std.Io{ ... };
 var f = try std.Io.Dir.cwd().openFile(io, path, .{});
 defer f.close(io);
@@ -275,7 +277,7 @@ const n = try reader.interface.readSliceShort(&buf);
 
 When spawning child processes (daemon `serveExec`, e2e harness), stdout
 and stderr must be drained **concurrently** to prevent pipe-buffer
-deadlock. Zig 0.16's `std.Io.File.MultiReader` handles this:
+deadlock. Zig 0.16+'s `std.Io.File.MultiReader` handles this:
 
 ```zig
 var mr_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;

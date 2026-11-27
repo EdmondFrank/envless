@@ -120,9 +120,12 @@ pub fn encrypt(
     const argv = [_][]const u8{
         "sops",
         "encrypt",
-        "--input-type", "dotenv",
-        "--output-type", "dotenv",
-        "--age",          csv,
+        "--input-type",
+        "dotenv",
+        "--output-type",
+        "dotenv",
+        "--age",
+        csv,
         tmp_full,
     };
 
@@ -172,8 +175,10 @@ pub fn decrypt(
     const argv = [_][]const u8{
         "sops",
         "decrypt",
-        "--input-type", "dotenv",
-        "--output-type", "dotenv",
+        "--input-type",
+        "dotenv",
+        "--output-type",
+        "dotenv",
         src,
     };
 

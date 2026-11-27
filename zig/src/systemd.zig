@@ -14,8 +14,8 @@
 //!   - install refuses if the unit exists ("uninstall first").
 //!   - uninstall refuses if the unit is missing.
 //!
-//! Self-locate via `std.fs.selfExePath` which resolves /proc/self/exe on
-//! Linux. systemd requires absolute paths in ExecStart.
+//! Self-locate via `std.process.executablePath` which resolves
+//! /proc/self/exe on Linux. systemd requires absolute paths in ExecStart.
 
 const std = @import("std");
 
@@ -50,10 +50,10 @@ fn computePaths(a: std.mem.Allocator, home: []const u8, xdg_config: ?[]const u8,
     };
 }
 
-fn resolveExePath(a: std.mem.Allocator) ![]u8 {
-    var buf: [std.fs.MAX_PATH_BYTES]u8 = undefined;
-    const slice = try std.fs.selfExePath(&buf);
-    return a.dupe(u8, slice);
+fn resolveExePath(a: std.mem.Allocator, io: std.Io) ![]u8 {
+    var buf: [4096]u8 = undefined;
+    const len = try std.process.executablePath(io, &buf);
+    return a.dupe(u8, buf[0..len]);
 }
 
 pub fn renderUnit(a: std.mem.Allocator, exe_path: []const u8, home: []const u8, cache_dir: []const u8) ![]u8 {
@@ -79,30 +79,34 @@ pub fn renderUnit(a: std.mem.Allocator, exe_path: []const u8, home: []const u8, 
     , .{ exe_path, cache_dir, home });
 }
 
-fn writeUnitAtomic(a: std.mem.Allocator, paths: Paths, contents: []const u8) !void {
-    std.fs.cwd().makePath(paths.unit_dir) catch {};
+fn writeUnitAtomic(a: std.mem.Allocator, io: std.Io, paths: Paths, contents: []const u8) !void {
+    std.Io.Dir.cwd().createDirPath(io, paths.unit_dir) catch {};
     const tmp = try std.fmt.allocPrint(a, "{s}.tmp", .{paths.unit_abs});
     defer a.free(tmp);
     {
-        var f = try std.fs.cwd().createFile(tmp, .{ .truncate = true, .mode = 0o644 });
-        defer f.close();
-        try f.writeAll(contents);
+        var f = try std.Io.Dir.cwd().createFile(io, tmp, .{ .truncate = true });
+        defer f.close(io);
+        var write_buf: [4096]u8 = undefined;
+        var fw = f.writer(io, &write_buf);
+        try fw.interface.writeAll(contents);
+        try fw.flush();
     }
-    try std.fs.cwd().rename(tmp, paths.unit_abs);
+    try std.Io.Dir.renameAbsolute(tmp, paths.unit_abs, io);
 }
 
-fn unitExists(paths: Paths) bool {
-    std.fs.cwd().access(paths.unit_abs, .{}) catch return false;
+fn unitExists(io: std.Io, paths: Paths) bool {
+    std.Io.Dir.cwd().access(io, paths.unit_abs, .{}) catch return false;
     return true;
 }
 
-fn runSystemctl(a: std.mem.Allocator, argv: []const []const u8) !std.process.Child.RunResult {
-    return std.process.Child.run(.{ .allocator = a, .argv = argv });
+fn runSystemctl(a: std.mem.Allocator, io: std.Io, argv: []const []const u8) !std.process.RunResult {
+    return std.process.run(a, io, .{ .argv = argv });
 }
 
 pub fn install(
     a: std.mem.Allocator,
-    writer: anytype,
+    io: std.Io,
+    writer: *std.Io.File.Writer,
     home: []const u8,
     xdg_config: ?[]const u8,
     unit_override: ?[]const u8,
@@ -111,55 +115,56 @@ pub fn install(
     const unit = pickUnit(unit_override);
     const paths = try computePaths(a, home, xdg_config, unit);
 
-    if (unitExists(paths)) {
-        try writer.print("[systemd] already installed at {s} — uninstall first\n", .{paths.unit_abs});
+    if (unitExists(io, paths)) {
+        try writer.interface.print("[systemd] already installed at {s} — uninstall first\n", .{paths.unit_abs});
         return error.AlreadyInstalled;
     }
-    const exe_path = exe_path_override orelse try resolveExePath(a);
-    std.fs.cwd().makePath(paths.cache_dir) catch {};
+    const exe_path = exe_path_override orelse try resolveExePath(a, io);
+    std.Io.Dir.cwd().createDirPath(io, paths.cache_dir) catch {};
+    defer if (exe_path_override == null) a.free(exe_path);
 
     const unit_text = try renderUnit(a, exe_path, home, paths.cache_dir);
     defer a.free(unit_text);
-    try writeUnitAtomic(a, paths, unit_text);
-    try writer.print("[systemd] wrote {s} ({d} bytes)\n", .{ paths.unit_abs, unit_text.len });
+    try writeUnitAtomic(a, io, paths, unit_text);
+    try writer.interface.print("[systemd] wrote {s} ({d} bytes)\n", .{ paths.unit_abs, unit_text.len });
 
     {
         const argv = [_][]const u8{ "systemctl", "--user", "daemon-reload" };
-        const r = runSystemctl(a, &argv) catch |err| {
-            try writer.print("[systemd] daemon-reload spawn failed: {s}\n", .{@errorName(err)});
+        const r = runSystemctl(a, io, &argv) catch |err| {
+            try writer.interface.print("[systemd] daemon-reload spawn failed: {s}\n", .{@errorName(err)});
             return err;
         };
         defer a.free(r.stdout);
         defer a.free(r.stderr);
         switch (r.term) {
-            .Exited => |c| if (c != 0) {
-                try writer.print("[systemd] daemon-reload exit={d}\nstdout: {s}\nstderr: {s}\n", .{ c, r.stdout, r.stderr });
+            .exited => |c| if (c != 0) {
+                try writer.interface.print("[systemd] daemon-reload exit={d}\nstdout: {s}\nstderr: {s}\n", .{ c, r.stdout, r.stderr });
                 return error.DaemonReloadFailed;
             },
             else => {
-                try writer.print("[systemd] daemon-reload abnormal\n", .{});
+                try writer.interface.print("[systemd] daemon-reload abnormal\n", .{});
                 return error.DaemonReloadFailed;
             },
         }
     }
 
     const argv = [_][]const u8{ "systemctl", "--user", "enable", "--now", unit };
-    const r = runSystemctl(a, &argv) catch |err| {
-        try writer.print("[systemd] enable --now spawn failed: {s}\n", .{@errorName(err)});
+    const r = runSystemctl(a, io, &argv) catch |err| {
+        try writer.interface.print("[systemd] enable --now spawn failed: {s}\n", .{@errorName(err)});
         return err;
     };
     defer a.free(r.stdout);
     defer a.free(r.stderr);
     switch (r.term) {
-        .Exited => |c| if (c == 0) {
-            try writer.print("[systemd] enable --now OK (unit={s})\n", .{unit});
+        .exited => |c| if (c == 0) {
+            try writer.interface.print("[systemd] enable --now OK (unit={s})\n", .{unit});
             return;
         } else {
-            try writer.print("[systemd] enable --now exit={d}\nstdout: {s}\nstderr: {s}\n", .{ c, r.stdout, r.stderr });
+            try writer.interface.print("[systemd] enable --now exit={d}\nstdout: {s}\nstderr: {s}\n", .{ c, r.stdout, r.stderr });
             return error.EnableFailed;
         },
         else => {
-            try writer.print("[systemd] enable --now abnormal\n", .{});
+            try writer.interface.print("[systemd] enable --now abnormal\n", .{});
             return error.EnableFailed;
         },
     }
@@ -167,42 +172,43 @@ pub fn install(
 
 pub fn uninstall(
     a: std.mem.Allocator,
-    writer: anytype,
+    io: std.Io,
+    writer: *std.Io.File.Writer,
     home: []const u8,
     xdg_config: ?[]const u8,
     unit_override: ?[]const u8,
 ) !void {
     const unit = pickUnit(unit_override);
     const paths = try computePaths(a, home, xdg_config, unit);
-    if (!unitExists(paths)) {
-        try writer.print("[systemd] not installed (no unit at {s})\n", .{paths.unit_abs});
+    if (!unitExists(io, paths)) {
+        try writer.interface.print("[systemd] not installed (no unit at {s})\n", .{paths.unit_abs});
         return error.NotInstalled;
     }
     {
         const argv = [_][]const u8{ "systemctl", "--user", "disable", "--now", unit };
-        if (runSystemctl(a, &argv)) |r| {
+        if (runSystemctl(a, io, &argv)) |r| {
             defer a.free(r.stdout);
             defer a.free(r.stderr);
             switch (r.term) {
-                .Exited => |c| if (c != 0) {
-                    try writer.print("[systemd] disable --now warn code={d} (continuing)\nstdout: {s}\nstderr: {s}\n", .{ c, r.stdout, r.stderr });
+                .exited => |c| if (c != 0) {
+                    try writer.interface.print("[systemd] disable --now warn code={d} (continuing)\nstdout: {s}\nstderr: {s}\n", .{ c, r.stdout, r.stderr });
                 } else {
-                    try writer.print("[systemd] disable --now OK\n", .{});
+                    try writer.interface.print("[systemd] disable --now OK\n", .{});
                 },
-                else => try writer.print("[systemd] disable abnormal (continuing)\n", .{}),
+                else => try writer.interface.print("[systemd] disable abnormal (continuing)\n", .{}),
             }
         } else |err| {
-            try writer.print("[systemd] disable --now spawn failed: {s} (continuing)\n", .{@errorName(err)});
+            try writer.interface.print("[systemd] disable --now spawn failed: {s} (continuing)\n", .{@errorName(err)});
         }
     }
-    std.fs.cwd().deleteFile(paths.unit_abs) catch |err| {
-        try writer.print("[systemd] could not delete unit: {s}\n", .{@errorName(err)});
+    std.Io.Dir.cwd().deleteFile(io, paths.unit_abs) catch |err| {
+        try writer.interface.print("[systemd] could not delete unit: {s}\n", .{@errorName(err)});
         return err;
     };
-    try writer.print("[systemd] removed {s}\n", .{paths.unit_abs});
+    try writer.interface.print("[systemd] removed {s}\n", .{paths.unit_abs});
 
     const argv = [_][]const u8{ "systemctl", "--user", "daemon-reload" };
-    if (runSystemctl(a, &argv)) |r| {
+    if (runSystemctl(a, io, &argv)) |r| {
         defer a.free(r.stdout);
         defer a.free(r.stderr);
     } else |_| {}
@@ -210,30 +216,31 @@ pub fn uninstall(
 
 pub fn status(
     a: std.mem.Allocator,
-    writer: anytype,
+    io: std.Io,
+    writer: *std.Io.File.Writer,
     home: []const u8,
     xdg_config: ?[]const u8,
     unit_override: ?[]const u8,
 ) !void {
     const unit = pickUnit(unit_override);
     const paths = try computePaths(a, home, xdg_config, unit);
-    const present = unitExists(paths);
-    try writer.print("[systemd] unit: {s} ({s})\n", .{ paths.unit_abs, if (present) "present" else "missing" });
-    try writer.print("[systemd] name: {s}\n", .{unit});
+    const present = unitExists(io, paths);
+    try writer.interface.print("[systemd] unit: {s} ({s})\n", .{ paths.unit_abs, if (present) "present" else "missing" });
+    try writer.interface.print("[systemd] name: {s}\n", .{unit});
 
     const argv = [_][]const u8{ "systemctl", "--user", "status", unit };
-    if (runSystemctl(a, &argv)) |r| {
+    if (runSystemctl(a, io, &argv)) |r| {
         defer a.free(r.stdout);
         defer a.free(r.stderr);
         switch (r.term) {
-            .Exited => |c| {
-                try writer.print("[systemd] status code={d}\n--- begin ---\n{s}--- end ---\n", .{ c, r.stdout });
-                if (r.stderr.len > 0) try writer.print("stderr: {s}\n", .{r.stderr});
+            .exited => |c| {
+                try writer.interface.print("[systemd] status code={d}\n--- begin ---\n{s}--- end ---\n", .{ c, r.stdout });
+                if (r.stderr.len > 0) try writer.interface.print("stderr: {s}\n", .{r.stderr});
             },
-            else => try writer.print("[systemd] status abnormal\n", .{}),
+            else => try writer.interface.print("[systemd] status abnormal\n", .{}),
         }
     } else |err| {
-        try writer.print("[systemd] status spawn failed: {s}\n", .{@errorName(err)});
+        try writer.interface.print("[systemd] status spawn failed: {s}\n", .{@errorName(err)});
     }
 }
 

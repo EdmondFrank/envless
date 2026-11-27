@@ -19,7 +19,7 @@ from source (see below).
 ## Quickstart
 
 ```bash
-# build from source (needs Zig 0.16.0)
+# build from source (needs Zig 0.17.0)
 cd zig && zig build -Doptimize=ReleaseSmall
 
 # in any project
@@ -59,7 +59,7 @@ envless migrate .env       # encrypts → secrets/dev.env.enc, removes .env, add
 
 - `age` >= 1.2 (`brew install age`)
 - `sops` >= 3.9 (`brew install sops`)
-- Zig 0.16.0 (build only) — pinned in `zig/.zigversion`
+- Zig 0.17.0 (build only) — pinned in `zig/.zigversion`
 
 ## Architecture
 

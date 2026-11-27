@@ -11,14 +11,13 @@ pub fn build(b: *std.Build) void {
     opts.addOption([]const u8, "version", version);
 
     const io = b.graph.io;
-    const cwd = std.Io.Dir.cwd();
 
     // ---- main executable ----
     // Built only when src/main.zig exists; during the incremental port we may
     // not yet have it on disk, in which case we install nothing.
     const main_path = "src/main.zig";
     const have_main = blk: {
-        cwd.access(io, b.pathFromRoot(main_path), .{}) catch break :blk false;
+        b.root.access(io, main_path, .{}) catch break :blk false;
         break :blk true;
     };
     if (have_main) {
@@ -38,7 +37,7 @@ pub fn build(b: *std.Build) void {
 
         const run_cmd = b.addRunArtifact(exe);
         run_cmd.step.dependOn(b.getInstallStep());
-        if (b.args) |args| run_cmd.addArgs(args);
+        run_cmd.addPassthruArgs();
         const run_step = b.step("run", "Run the envless binary");
         run_step.dependOn(&run_cmd.step);
     }
@@ -62,7 +61,7 @@ pub fn build(b: *std.Build) void {
     var test_files: [all_test_files.len][]const u8 = undefined;
     var n_tests: usize = 0;
     for (all_test_files) |path| {
-        cwd.access(io, b.pathFromRoot(path), .{}) catch continue;
+        b.root.access(io, path, .{}) catch continue;
         test_files[n_tests] = path;
         n_tests += 1;
     }
@@ -102,10 +101,13 @@ pub fn build(b: *std.Build) void {
         });
         const run_e2e = b.addRunArtifact(e2e_t);
         run_e2e.step.dependOn(b.getInstallStep());
-        // Compute an absolute path to zig-out/bin/envless via the install
-        // prefix so the harness can spawn it regardless of cwd.
-        const bin_path = b.getInstallPath(.bin, "envless");
-        run_e2e.setEnvironmentVariable("BIN", bin_path);
+        // The install prefix is only known at make time in 0.17, so hand the
+        // harness an absolute path to the installed binary as a build option
+        // (the test runner's cwd is not the build root).
+        const e2e_opts = b.addOptions();
+        const bin_abs = b.root.joinString(b.allocator, "zig-out/bin/envless") catch @panic("OOM");
+        e2e_opts.addOption([]const u8, "bin_path", bin_abs);
+        e2e_mod.addOptions("build_options", e2e_opts);
         e2e_step.dependOn(&run_e2e.step);
     }
 
@@ -194,8 +196,9 @@ pub fn build(b: *std.Build) void {
     script.appendSlice(b.allocator, "cd ../dist && : > checksums.txt && ") catch @panic("OOM");
     for (tar_names.items, 0..) |name, i| {
         if (i != 0) script.appendSlice(b.allocator, " && ") catch @panic("OOM");
-        // Prefer sha256sum (Linux coreutils); fall back to shasum (macOS / Perl).
-        const line = b.fmt("{{ sha256sum '{s}' 2>/dev/null || shasum -a 256 '{s}'; }} | awk '{{print $1\"  \"{s}\"}}' >> checksums.txt", .{ name, name, name });
+        // Prefer sha256sum (Linux coreutils); fall back to shasum (macOS /
+        // Perl). Both already emit "<hex>  <name>", so no awk re-formatting.
+        const line = b.fmt("{{ sha256sum '{s}' 2>/dev/null || shasum -a 256 '{s}'; }} >> checksums.txt", .{ name, name });
         script.appendSlice(b.allocator, line) catch @panic("OOM");
     }
     checksum_cmd.addArg(script.items);
