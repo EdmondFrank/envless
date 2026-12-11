@@ -41,6 +41,10 @@ fmt_delta() {
   if [[ -z "$a" || "$a" == "null" || -z "$b" || "$b" == "null" ]]; then
     printf '%s' "n/a"; return
   fi
+  # -1 is the "could not parse" sentinel for RSS; not a comparable value.
+  if awk -v a="$a" -v b="$b" 'BEGIN{ exit !(a < 0 || b < 0) }'; then
+    printf '%s' "n/a"; return
+  fi
   local pct
   pct=$(awk -v a="$a" -v b="$b" 'BEGIN{ if (a+0==0) {print "inf"; exit}; printf "%.2f", ((b - a) / a) * 100 }')
   local sign="="
@@ -80,6 +84,7 @@ fmt_val() {
     sec)   awk -v v="$v" 'BEGIN{ printf "%.4f s", v }' ;;
     ms)    awk -v v="$v" 'BEGIN{ printf "%.2f ms", v * 1000 }' ;;
     bytes) awk -v v="$v" 'BEGIN{ if (v >= 1048576) printf "%.2f MiB", v/1048576; else if (v >= 1024) printf "%.2f KiB", v/1024; else printf "%d B", v }' ;;
+    mibps) awk -v v="$v" 'BEGIN{ printf "%.1f MiB/s", v }' ;;
     *)     printf '%s' "$v" ;;
   esac
 }
@@ -119,33 +124,41 @@ for label in $LABELS_A; do
   echo "| metric | baseline | candidate | Δ |"
   echo "|---|---:|---:|---:|"
 
-  # Build time.
-  a_v=$(jq -r '.build_time_sec.mean' <<<"$A"); b_v=$(jq -r '.build_time_sec.mean' <<<"$B")
-  printf "| build time (mean) | %s | %s | %s |\n" "$(fmt_val "$a_v" sec)" "$(fmt_val "$b_v" sec)" "$(fmt_delta "$a_v" "$b_v" sec 1)"
-
-  # Binary size.
-  a_v=$(jq -r '.binary_size_bytes' <<<"$A"); b_v=$(jq -r '.binary_size_bytes' <<<"$B")
-  printf "| binary size | %s | %s | %s |\n" "$(fmt_val "$a_v" bytes)" "$(fmt_val "$b_v" bytes)" "$(fmt_delta "$a_v" "$b_v" bytes 1)"
-
-  # Cold start.
-  a_v=$(jq -r '.cold_start_sec.mean' <<<"$A"); b_v=$(jq -r '.cold_start_sec.mean' <<<"$B")
-  printf "| cold start (mean) | %s | %s | %s |\n" "$(fmt_val "$a_v" ms)" "$(fmt_val "$b_v" ms)" "$(fmt_delta "$a_v" "$b_v" ms 1)"
-
-  # List latency.
-  a_v=$(jq -r '.list_latency_sec.mean' <<<"$A"); b_v=$(jq -r '.list_latency_sec.mean' <<<"$B")
-  printf "| envless list (mean) | %s | %s | %s |\n" "$(fmt_val "$a_v" ms)" "$(fmt_val "$b_v" ms)" "$(fmt_delta "$a_v" "$b_v" ms 1)"
-
-  # Exec latency.
-  a_v=$(jq -r '.exec_latency_sec.mean' <<<"$A"); b_v=$(jq -r '.exec_latency_sec.mean' <<<"$B")
-  printf "| envless exec (mean) | %s | %s | %s |\n" "$(fmt_val "$a_v" ms)" "$(fmt_val "$b_v" ms)" "$(fmt_delta "$a_v" "$b_v" ms 1)"
-
-  # Peak RSS.
-  a_v=$(jq -r '.peak_rss_bytes' <<<"$A"); b_v=$(jq -r '.peak_rss_bytes' <<<"$B")
-  printf "| peak RSS | %s | %s | %s |\n" "$(fmt_val "$a_v" bytes)" "$(fmt_val "$b_v" bytes)" "$(fmt_delta "$a_v" "$b_v" bytes 1)"
-
-  # E2E wall-clock.
-  a_v=$(jq -r '.e2e_wallclock_sec' <<<"$A"); b_v=$(jq -r '.e2e_wallclock_sec' <<<"$B")
-  printf "| e2e wall-clock | %s | %s | %s |\n" "$(fmt_val "$a_v" sec)" "$(fmt_val "$b_v" sec)" "$(fmt_delta "$a_v" "$b_v" sec 1)"
+  # One row per metric: key|label|unit|lower_is_better|shape
+  #   shape = mean   -> read .<key>.mean from the toolchain object
+  #   shape = scalar -> read .<key> directly
+  while IFS='|' read -r key mlabel unit lower shape; do
+    [[ -z "$key" ]] && continue
+    if [[ "$shape" == mean ]]; then
+      a_v=$(jq -r --arg k "$key" '.[$k].mean // "null"' <<<"$A")
+      b_v=$(jq -r --arg k "$key" '.[$k].mean // "null"' <<<"$B")
+    else
+      a_v=$(jq -r --arg k "$key" '.[$k] // "null"' <<<"$A")
+      b_v=$(jq -r --arg k "$key" '.[$k] // "null"' <<<"$B")
+    fi
+    printf "| %s | %s | %s | %s |\n" \
+      "$mlabel" \
+      "$(fmt_val "$a_v" "$unit")" \
+      "$(fmt_val "$b_v" "$unit")" \
+      "$(fmt_delta "$a_v" "$b_v" "$unit" "$lower")"
+  done <<'ROWS'
+build_time_sec|build time (mean)|sec|1|mean
+binary_size_bytes|binary size|bytes|1|scalar
+cold_start_sec|cold start (mean)|ms|1|mean
+list_latency_sec|envless list (mean)|ms|1|mean
+exec_inherit_sec|exec, zero-secret fast path (mean)|ms|1|mean
+exec_masked_sec|exec, 10 keys masked (mean)|ms|1|mean
+exec_masked_dense_sec|exec, 64 keys masked (mean)|ms|1|mean
+exec_masked_wide_sec|exec, 4 KiB secret (mean)|ms|1|mean
+exec_1mib_sec|exec, 1 MiB through masker (mean)|ms|1|mean
+exec_mib_per_sec|masker throughput (net of decrypt)|mibps|0|scalar
+mcp_exec_roundtrip_sec|MCP exec round trip (mean)|ms|1|mean
+daemon_exec_sec|daemon EXEC round trip (mean)|ms|1|scalar
+peak_rss_bytes|peak RSS (list, tree max = sops)|bytes|1|scalar
+peak_rss_exec_bytes|peak RSS (1 MiB exec, tree max)|bytes|1|scalar
+peak_rss_self_bytes|peak RSS (envless only)|bytes|1|scalar
+e2e_wallclock_sec|e2e wall-clock|sec|1|scalar
+ROWS
 
   echo
 done
