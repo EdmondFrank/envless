@@ -94,14 +94,27 @@ pub const Masker = struct {
         return null;
     }
 
-    /// Write masked output to `w`. When `final` is false the scan stops once
-    /// fewer than `max_len` bytes remain, because a longer secret could still
-    /// start there; the return value is the number of bytes consumed.
+    /// True when `buf` is a proper prefix of a stored value, i.e. the bytes
+    /// seen so far could still become a longer secret once more data arrives.
+    fn isPartialPrefix(self: *const Masker, buf: []const u8) bool {
+        if (buf.len == 0 or !self.first_byte[buf[0]]) return false;
+        for (self.entries) |e| {
+            if (e.value.len > buf.len and std.mem.startsWith(u8, e.value, buf)) return true;
+        }
+        return false;
+    }
+
+    /// Write masked output to `w`. When `final` is false the scan stops only
+    /// at the first position whose bytes could still grow into a longer
+    /// secret (a proper prefix of an entry). Everything before it is final
+    /// and is forwarded immediately, so ordinary output streams as it is
+    /// read instead of waiting for `max_len` bytes of lookahead.
+    /// Returns the number of bytes consumed.
     fn scan(self: *const Masker, w: *std.Io.Writer, buf: []const u8, final: bool) !usize {
         var i: usize = 0;
         var run_start: usize = 0;
         while (i < buf.len) {
-            if (!final and buf.len - i < self.max_len) break;
+            if (!final and buf.len - i < self.max_len and self.isPartialPrefix(buf[i..])) break;
             if (self.matchAt(buf[i..])) |m| {
                 if (i > run_start) try w.writeAll(buf[run_start..i]);
                 try w.writeAll(PREFIX);
@@ -118,8 +131,9 @@ pub const Masker = struct {
     }
 };
 
-/// Incremental masker for streamed output. Holds back the last `max_len - 1`
-/// bytes so a secret split across two reads is still masked whole.
+/// Incremental masker for streamed output. Holds back only a trailing run
+/// that could still become a longer secret, so non-secret output is
+/// forwarded as soon as it is read while split secrets stay masked whole.
 pub const StreamMasker = struct {
     gpa: std.mem.Allocator,
     masker: *const Masker,
@@ -239,12 +253,53 @@ test "stream masker hides a secret split across chunks" {
     defer out.deinit();
 
     try sm.feed(&out.writer, "xxx sec");
-    try testing.expectEqualStrings("", out.written());
+    // "xxx " is final; only the possible secret prefix "sec" is held back.
+    try testing.expectEqualStrings("xxx ", out.written());
     try sm.feed(&out.writer, "ret-va");
     try sm.feed(&out.writer, "lue yyy");
     try sm.finish(&out.writer);
 
     try testing.expectEqualStrings("xxx [REDACTED:TOKEN] yyy", out.written());
+}
+
+test "stream masker forwards a short non-secret line immediately" {
+    var t = try TestMap.init(&.{.{ "TOKEN", "supersecrettoken42" }});
+    defer t.deinit();
+    var m = try Masker.init(testing.allocator, &t.map);
+    defer m.deinit();
+
+    var sm = StreamMasker.init(testing.allocator, &m);
+    defer sm.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+
+    // A line shorter than the longest secret must not be delayed.
+    try sm.feed(&out.writer, "first\n");
+    try testing.expectEqualStrings("first\n", out.written());
+    try sm.finish(&out.writer);
+    try testing.expectEqualStrings("first\n", out.written());
+}
+
+test "stream masker holds a short value that could grow into a longer secret" {
+    var t = try TestMap.init(&.{ .{ "SHORT", "abcd" }, .{ "LONG", "abcdefgh" } });
+    defer t.deinit();
+    var m = try Masker.init(testing.allocator, &t.map);
+    defer m.deinit();
+
+    var sm = StreamMasker.init(testing.allocator, &m);
+    defer sm.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+
+    // "abcd" also matches SHORT, but masking it now would expose the tail of
+    // LONG if "efgh" arrives next. Hold until we know.
+    try sm.feed(&out.writer, "abcd");
+    try testing.expectEqualStrings("", out.written());
+    try sm.feed(&out.writer, "efgh");
+    try sm.finish(&out.writer);
+    try testing.expectEqualStrings("[REDACTED:LONG]", out.written());
 }
 
 test "stream masker forwards non-secret output immediately" {
