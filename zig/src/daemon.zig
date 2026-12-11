@@ -22,6 +22,7 @@ const ipc = @import("ipc.zig");
 const store = @import("store.zig");
 const sops = @import("sops.zig");
 const execenv = @import("execenv.zig");
+const redact = @import("redact.zig");
 
 pub const CACHE_CAPACITY: usize = 32;
 pub const CACHE_TTL_NS: i128 = 60 * std.time.ns_per_s;
@@ -578,6 +579,13 @@ fn serveExec(a: std.mem.Allocator, io: std.Io, cache: *Cache, stream: std.Io.net
     const stdout_data = try mr.toOwnedSlice(0);
     const stderr_data = try mr.toOwnedSlice(1);
 
+    // Never ship a decrypted secret back to the IPC client: mask every
+    // known value in both captured streams.
+    var masker = try redact.Masker.init(a, &entry.map.inner);
+    defer masker.deinit();
+    const stdout_masked = try masker.redact(a, stdout_data);
+    const stderr_masked = try masker.redact(a, stderr_data);
+
     var exit_code: i64 = -1;
     switch (term) {
         .exited => |c| exit_code = @as(i64, c),
@@ -587,9 +595,9 @@ fn serveExec(a: std.mem.Allocator, io: std.Io, cache: *Cache, stream: std.Io.net
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(a);
     try buf.print(a, "{{\"exit_code\":{d},\"stdout\":", .{exit_code});
-    try jsonString(a, &buf, stdout_data);
+    try jsonString(a, &buf, stdout_masked);
     try buf.appendSlice(a, ",\"stderr\":");
-    try jsonString(a, &buf, stderr_data);
+    try jsonString(a, &buf, stderr_masked);
     try buf.append(a, '}');
     const resp = try ipc.encodeOk(a, buf.items);
     try streamWriteAll(io, stream, resp);

@@ -49,6 +49,7 @@ pub fn build(b: *std.Build) void {
         "src/main.zig",
         "src/envparse.zig",
         "src/execenv.zig",
+        "src/redact.zig",
         "src/sops.zig",
         "src/store.zig",
         "src/backup.zig",

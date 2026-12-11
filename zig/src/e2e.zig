@@ -300,10 +300,19 @@ test "TestE2E_InitSetExecRoundtrip" {
         defer out.deinit(a);
     }
 
-    // 3. exec — child sees the secret in its env
+    // 3. exec — secret values are masked in the child's output by default
     {
         var out = try runEnvlessOk(a, bin, dir, null, &.{
             "exec", "--", "/bin/sh", "-c", "echo $OPENAI_API_KEY",
+        });
+        defer out.deinit(a);
+        try testing.expectEqualStrings("[REDACTED:OPENAI_API_KEY]", trim(out.stdout));
+    }
+
+    // 4. exec --no-mask — raw passthrough remains available
+    {
+        var out = try runEnvlessOk(a, bin, dir, null, &.{
+            "exec", "--no-mask", "--", "/bin/sh", "-c", "echo $OPENAI_API_KEY",
         });
         defer out.deinit(a);
         try testing.expectEqualStrings("sk-test-xyz", trim(out.stdout));
@@ -333,15 +342,22 @@ test "TestE2E_MultiEnvIsolation" {
         defer out.deinit(a);
     }
 
+    // --no-mask keeps the raw value, proving per-env isolation.
     {
-        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--", "/bin/sh", "-c", "echo $TOKEN" });
+        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--no-mask", "--", "/bin/sh", "-c", "echo $TOKEN" });
         defer out.deinit(a);
         try testing.expectEqualStrings("dev-val", trim(out.stdout));
     }
     {
-        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--env=prod", "--", "/bin/sh", "-c", "echo $TOKEN" });
+        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--env=prod", "--no-mask", "--", "/bin/sh", "-c", "echo $TOKEN" });
         defer out.deinit(a);
         try testing.expectEqualStrings("prod-val", trim(out.stdout));
+    }
+    // Default mode: the value never reaches the terminal.
+    {
+        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--", "/bin/sh", "-c", "echo $TOKEN" });
+        defer out.deinit(a);
+        try testing.expectEqualStrings("[REDACTED:TOKEN]", trim(out.stdout));
     }
 }
 
@@ -605,6 +621,48 @@ test "TestE2E_McpGetWithPassToken" {
             std.debug.print("expected isError=false for get with correct pass (id=6):\n{s}\n", .{id6_block});
             return error.TestGetWithPassFailed;
         }
+    }
+}
+
+test "TestE2E_McpExecMasksSecrets" {
+    try skipIfMissing(&.{ "age-keygen", "sops", "sh" });
+    const a = testing.allocator;
+    const bin = try resolveBin(a);
+    defer a.free(bin);
+
+    const dir = try makeTmpDir(a);
+    defer a.free(dir);
+    defer rmTreeAbs(dir);
+
+    {
+        var out = try runEnvlessOk(a, bin, dir, null, &.{"init"});
+        defer out.deinit(a);
+    }
+    {
+        var out = try runEnvlessOk(a, bin, dir, "sk-test-xyz", &.{ "set", "OPENAI_API_KEY" });
+        defer out.deinit(a);
+    }
+
+    // exec writes the secret to both stdout and stderr; neither may escape.
+    const script =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}\n" ++
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"exec\",\"arguments\":{\"env\":\"dev\",\"argv\":[\"/bin/sh\",\"-c\",\"echo $OPENAI_API_KEY; echo $OPENAI_API_KEY >&2\"]}}}\n";
+
+    var out = try runMcpScript(a, bin, dir, script);
+    defer out.deinit(a);
+    try testing.expectEqual(@as(u8, 0), out.code);
+
+    if (std.mem.indexOf(u8, out.stdout, "sk-test-xyz") != null) {
+        std.debug.print("secret leaked into MCP exec response:\n{s}\n", .{out.stdout});
+        return error.TestSecretLeaked;
+    }
+    if (std.mem.indexOf(u8, out.stdout, "[REDACTED:OPENAI_API_KEY]") == null) {
+        std.debug.print("expected masked secret in MCP exec response:\n{s}\n", .{out.stdout});
+        return error.TestSecretNotMasked;
+    }
+    if (std.mem.indexOf(u8, out.stdout, "\"id\":2") == null) {
+        std.debug.print("missing exec response:\n{s}\n", .{out.stdout});
+        return error.TestMissingResponse;
     }
 }
 

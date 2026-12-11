@@ -499,6 +499,28 @@ operators most often break the model.
   filtered. `envless` cannot help once a tool itself reads
   `process.env` and ships it upstream.
 
+### `envless exec` output masking
+
+`envless` scrubs its own output boundary so a stray `echo $TOKEN`
+cannot leak:
+
+- **CLI:** `envless exec` pipes the child's stdout/stderr through a
+  redactor by default. Every stored secret value of 4+ bytes is
+  replaced with `[REDACTED:KEY]` before it is written to the terminal.
+  `stdin` stays inherited, so interactive prompts still work.
+  `--no-mask` restores raw inherit-stdio for TTY-sensitive commands.
+- **MCP `exec` / daemon `EXEC`:** the captured `stdout` and `stderr`
+  fields are always masked — no opt-out, because the response is
+  destined for an agent transcript or log sink.
+
+Matching is byte-exact and longest-value-first (a secret containing
+another is masked whole); values shorter than 4 bytes are skipped;
+the mask is the key name, never the value.
+
+Masking is a safety net, not a guarantee: a child that transforms a
+secret (`base64`, hashing, slicing) produces output the redactor cannot
+recognise. Keep the discipline above.
+
 ## Integration patterns
 
 Three concrete shapes for how `envless` fits into a real stack. Pick

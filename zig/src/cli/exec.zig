@@ -3,6 +3,7 @@
 const std = @import("std");
 const store = @import("../store.zig");
 const execenv = @import("../execenv.zig");
+const redact = @import("../redact.zig");
 const root = @import("root.zig");
 
 pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
@@ -30,10 +31,14 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
 
     var rest: std.ArrayList([]const u8) = .empty;
     defer rest.deinit(ctx.allocator);
-    const env_opt = try root.popStringFlag(ctx.allocator, exec_flags, "--env", &rest);
+    const no_mask = try root.popBoolFlag(ctx.allocator, exec_flags, "--no-mask", &rest);
+
+    var rest2: std.ArrayList([]const u8) = .empty;
+    defer rest2.deinit(ctx.allocator);
+    const env_opt = try root.popStringFlag(ctx.allocator, rest.items, "--env", &rest2);
     const env = env_opt orelse "dev";
 
-    if (rest.items.len != 0) {
+    if (rest2.items.len != 0) {
         try ctx.errWriteAll("envless: exec: unexpected positional args before --\n");
         try ctx.errWriteAll("Run `envless exec -h` for help.\n");
         return 2;
@@ -75,20 +80,39 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
     const child_env = try execenv.buildEnv(ctx.allocator, parent_view, kv_result.inner);
     defer execenv.freeEnv(ctx.allocator, child_env);
 
-    // Run child, inheriting stdin/stdout/stderr (so the child can read user
-    // input, write output, etc).
-    const res = execenv.run(
-        ctx.allocator,
-        ctx.io,
-        child_argv,
-        child_env,
-        ctx.stdin,
-        ctx.stdout,
-        ctx.stderr,
-    ) catch |err| {
+    // Default mode: mask every known secret value in the child's output.
+    // `--no-mask` keeps the old inherit-stdio behaviour for interactive or
+    // TTY-sensitive commands.
+    var masker = try redact.Masker.init(ctx.allocator, &kv_result.inner);
+    defer masker.deinit();
+
+    // Run child, piping stdout/stderr through the masker. stdin stays
+    // inherited so interactive prompts still work.
+    const res = (if (no_mask or masker.count() == 0)
+        execenv.run(
+            ctx.allocator,
+            ctx.io,
+            child_argv,
+            child_env,
+            ctx.stdin,
+            ctx.stdout,
+            ctx.stderr,
+        )
+    else
+        execenv.runMasked(
+            ctx.allocator,
+            ctx.io,
+            child_argv,
+            child_env,
+            ctx.stdin,
+            ctx.stdout,
+            ctx.stderr,
+            &masker,
+        )) catch |err| {
         try ctx.errPrint("envless: exec: {s}\n", .{@errorName(err)});
         return 1;
     };
+
     return switch (res) {
         .success => 0,
         .non_zero => |code| code,
@@ -110,12 +134,16 @@ fn printHelp(ctx: *root.Context) !void {
     try w.interface.print("{s}Description:{s}\n", .{ b, r });
     try w.interface.writeAll("  Decrypts secrets/<env>.env.enc, merges into the parent's environment\n");
     try w.interface.writeAll("  (overriding any matching parent keys), then execs CMD with that env.\n");
-    try w.interface.writeAll("  Secrets are passed to the child via the env array — never via argv,\n");
-    try w.interface.writeAll("  never via stdout. The child inherits stdin/stdout/stderr; its exit\n");
-    try w.interface.writeAll("  code is propagated as envless's exit code.\n\n");
+    try w.interface.writeAll("  Secrets are passed to the child via the env array — never via argv.\n");
+    try w.interface.writeAll("  The child's stdout/stderr are piped through a redactor: any stored\n");
+    try w.interface.writeAll("  secret value is replaced with [REDACTED:KEY] before it reaches the\n");
+    try w.interface.writeAll("  terminal. stdin stays inherited, so interactive prompts still work.\n");
+    try w.interface.writeAll("  Use --no-mask to inherit stdout/stderr raw (TTY colours intact).\n");
+    try w.interface.writeAll("  The child's exit code is propagated as envless's exit code.\n\n");
 
     try w.interface.print("{s}Flags:{s}\n", .{ b, r });
     try w.interface.writeAll("  --env=NAME      environment to load (default: dev)\n");
+    try w.interface.writeAll("  --no-mask       do not redact secret values from the child's output\n");
     try w.interface.writeAll("  -h, --help      show this help (only if it appears before `--`)\n\n");
 
     try w.interface.print("{s}Examples:{s}\n", .{ b, r });

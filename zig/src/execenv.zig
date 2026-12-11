@@ -8,6 +8,8 @@
 
 const std = @import("std");
 
+const redact = @import("redact.zig");
+
 /// ExitError signals that a child process exited with a non-zero status.
 pub const ExitError = error{ChildExitNonZero};
 
@@ -20,6 +22,8 @@ pub const RunResult = union(enum) {
 pub const RunError = error{
     EmptyArgv,
     Signaled,
+    /// runMasked needs both output streams to pipe them through the masker.
+    PipeUnavailable,
 } || std.process.SpawnError || std.process.Child.WaitError || std.mem.Allocator.Error;
 
 /// buildEnv merges the parent env (e.g. from std.process.getEnvMap) with kv,
@@ -122,6 +126,91 @@ pub fn run(
     };
 }
 
+/// runMasked executes argv with the given env and streams the child's
+/// stdout/stderr through `masker`, so secret values are replaced with
+/// `[REDACTED:KEY]` before reaching the parent's terminals.
+///
+/// Unlike `run`, both `stdout` and `stderr` must be present: they are piped
+/// through `Io.File.MultiReader` so neither pipe can fill and deadlock, and
+/// every complete line is forwarded as soon as it is safe to do so.
+pub fn runMasked(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    argv: []const []const u8,
+    env: []const []const u8,
+    stdin: ?std.Io.File,
+    stdout: ?std.Io.File,
+    stderr: ?std.Io.File,
+    masker: *const redact.Masker,
+) !RunResult {
+    if (argv.len == 0) return RunError.EmptyArgv;
+    const out_file = stdout orelse return RunError.PipeUnavailable;
+    const err_file = stderr orelse return RunError.PipeUnavailable;
+
+    var env_map = std.process.Environ.Map.init(allocator);
+    defer env_map.deinit();
+    for (env) |e| {
+        const eq = std.mem.indexOfScalar(u8, e, '=') orelse continue;
+        try env_map.put(e[0..eq], e[eq + 1 ..]);
+    }
+
+    var child = try std.process.spawn(io, .{
+        .argv = argv,
+        .environ_map = &env_map,
+        .stdin = if (stdin != null) .inherit else .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+
+    const so_file = child.stdout orelse return RunError.PipeUnavailable;
+    const se_file = child.stderr orelse return RunError.PipeUnavailable;
+
+    // Drain both pipes concurrently so a chatty stderr cannot block a child
+    // that is filling its stdout pipe.
+    var mr_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var mr: std.Io.File.MultiReader = undefined;
+    mr.init(allocator, io, mr_buffer.toStreams(), &.{ so_file, se_file });
+    defer mr.deinit();
+
+    var out_mask = redact.StreamMasker.init(allocator, masker);
+    defer out_mask.deinit();
+    var err_mask = redact.StreamMasker.init(allocator, masker);
+    defer err_mask.deinit();
+
+    var out_buf: [8192]u8 = undefined;
+    var out_w = out_file.writer(io, &out_buf);
+    var err_buf: [8192]u8 = undefined;
+    var err_w = err_file.writer(io, &err_buf);
+
+    while (mr.fill(64, .none)) |_| {
+        const so_reader = mr.reader(0);
+        if (so_reader.bufferedLen() != 0) {
+            try out_mask.feed(&out_w.interface, so_reader.buffered());
+            so_reader.tossBuffered();
+            try out_w.flush();
+        }
+        const se_reader = mr.reader(1);
+        if (se_reader.bufferedLen() != 0) {
+            try err_mask.feed(&err_w.interface, se_reader.buffered());
+            se_reader.tossBuffered();
+            try err_w.flush();
+        }
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => |e| return e,
+    }
+
+    try out_mask.finish(&out_w.interface);
+    try err_mask.finish(&err_w.interface);
+    try out_w.flush();
+    try err_w.flush();
+
+    const term = try child.wait(io);
+    return switch (term) {
+        .exited => |code| if (code == 0) .success else .{ .non_zero = code },
+        .signal, .stopped, .unknown => RunError.Signaled,
+    };
+}
 // ----------------------------- tests -----------------------------------------
 
 const testing = std.testing;

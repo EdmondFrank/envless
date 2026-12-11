@@ -31,6 +31,7 @@ const store = @import("store.zig");
 const sops = @import("sops.zig");
 const execenv = @import("execenv.zig");
 const envparse = @import("envparse.zig");
+const redact = @import("redact.zig");
 const ipc = @import("ipc.zig");
 
 pub const PROTOCOL_VERSION = "2024-11-05";
@@ -725,8 +726,13 @@ fn callExec(a: std.mem.Allocator, io: std.Io, id: json.Value, args: json.Value) 
     const child_env = try execenv.buildEnv(a, parent_view, kv.inner);
     defer execenv.freeEnv(a, child_env);
 
+    // Mask every secret value in the captured output before it leaves the
+    // server — an `echo $TOKEN` inside the child must not reach the client.
+    var masker = try redact.Masker.init(a, &kv.inner);
+    defer masker.deinit();
+
     // Run with synchronous spawn-and-wait; stdout/stderr captured.
-    return try runExecWithTimeout(a, io, id, argv_list.items, child_env, stdin_text, cwd_for_child);
+    return try runExecWithTimeout(a, io, id, argv_list.items, child_env, stdin_text, cwd_for_child, &masker);
 }
 
 fn runExecWithTimeout(
@@ -737,6 +743,7 @@ fn runExecWithTimeout(
     env: []const []const u8,
     stdin_text: []const u8,
     cwd: []const u8,
+    masker: *const redact.Masker,
 ) ![]const u8 {
     var env_map = std.process.Environ.Map.init(a);
     defer env_map.deinit();
@@ -806,8 +813,8 @@ fn runExecWithTimeout(
 
     const payload = try obj(a, &.{
         .{ "exit_code", int(exit_code) },
-        .{ "stdout", str(try a.dupe(u8, stdout_buf.items)) },
-        .{ "stderr", str(try a.dupe(u8, stderr_buf.items)) },
+        .{ "stdout", str(try masker.redact(a, stdout_buf.items)) },
+        .{ "stderr", str(try masker.redact(a, stderr_buf.items)) },
     });
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);

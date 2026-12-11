@@ -119,11 +119,14 @@ Empty output (exit 0) means no env file or no keys yet.
 The star command. Decrypts the env file, merges its KV map into
 `os.Environ()` (env-file keys override the parent), sorts the merged
 list, spawns `CMD` with that environment, and proxies stdin/stdout/
-stderr.
+stderr. The child's output passes through a redactor that replaces any
+stored secret value with `[REDACTED:KEY]` before it reaches the
+terminal.
 
 | Flag | Default | Description |
 |---|---|---|
 | `--env` | `dev` | Target environment. |
+| `--no-mask` | `false` | Inherit stdout/stderr raw: no redaction, TTY colours intact. |
 
 The `--` separator is conventional but not strictly required by the
 envless dispatcher; include it to avoid ambiguity with envless's own
@@ -139,6 +142,24 @@ envless exec -- node server.js
 envless exec --env=prod -- npm run deploy
 envless exec -- /bin/sh -c 'echo $OPENAI_API_KEY'
 ```
+
+Masking covers every secret in the selected env whose value is at
+least 4 bytes long; shorter values are left alone because masking them
+would rewrite ordinary output. Matching is longest-value-first, so a
+secret that contains another is masked as a whole. The child still
+receives the real value in its environment — only the proxied output
+is scrubbed.
+
+```bash
+$ envless exec -- /bin/sh -c 'echo $OPENAI_API_KEY'
+[REDACTED:OPENAI_API_KEY]
+
+$ envless exec --no-mask -- /bin/sh -c 'echo $OPENAI_API_KEY'
+sk-live-...
+```
+
+Use `--no-mask` when byte-for-byte passthrough matters (binary output,
+terminal UI, programs that require a TTY on stdout).
 
 ### `envless migrate FILE`
 
@@ -266,7 +287,7 @@ draft-7 JSON Schema:
 | `list` | `{env}` | `{keys: ["FOO", "BAR"]}` | Sorted, no values. |
 | `get` | `{env, key, confirm:true, pass?}` | `{value: "..."}` | `confirm` must be exactly `true` (bool) or `"true"` (string). `pass` required when `ENVLESS_PASS_TOKEN` is set in the env's secrets. |
 | `set` | `{env, key, value}` | `{ok: true}` | Encrypt-set one key. |
-| `exec` | `{env, argv, stdin?, cwd?}` | `{exit_code, stdout, stderr}` | Hard 300s timeout. Captures stdout+stderr in memory; cap 16 MiB each. |
+| `exec` | `{env, argv, stdin?, cwd?}` | `{exit_code, stdout, stderr}` | Hard 300s timeout. Captures stdout+stderr in memory; cap 16 MiB each. Stored secret values are masked as `[REDACTED:KEY]` in both streams. |
 | `init` | `{path?}` | `{pubkey: "age1..."}` | Defaults `path` to MCP server cwd. |
 | `migrate` | `{file, env, keep?}` | `{count: N}` | Same semantics as the `migrate` subcommand. |
 | `whoami` | `{}` | `{pubkey, recipients: N}` | Reads `.envless/identity.key` and `.envless/recipients`. |
