@@ -1,5 +1,6 @@
 bin/
 dist/
+zig/zig-pkg/
 .astro/
 .claude/
 .docker-build/

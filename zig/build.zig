@@ -5,10 +5,21 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     const version = b.option([]const u8, "version", "Version string embedded in the binary") orelse "dev";
+    // Opt-in allocation profiler (zprof). Off by default so release artefacts
+    // stay byte-identical to a plain build; see src/prof.zig for what it adds.
+    const zprof_opt = b.option(bool, "zprof", "Wrap the process allocator with zprof (memory profiling)") orelse false;
 
     // ---- build options module (compile-time constants) ----
     const opts = b.addOptions();
     opts.addOption([]const u8, "version", version);
+    opts.addOption(bool, "zprof", zprof_opt);
+
+    // ---- zprof dependency (single-file allocator wrapper) ----
+    const zprof_dep = b.dependency("zprof", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    const zprof_mod = zprof_dep.module("zprof");
 
     const io = b.graph.io;
 
@@ -28,6 +39,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         exe_mod.addOptions("build_options", opts);
+        exe_mod.addImport("zprof", zprof_mod);
 
         const exe = b.addExecutable(.{
             .name = "envless",
@@ -47,6 +59,7 @@ pub fn build(b: *std.Build) void {
 
     const all_test_files = [_][]const u8{
         "src/main.zig",
+        "src/prof.zig",
         "src/envparse.zig",
         "src/execenv.zig",
         "src/redact.zig",
@@ -76,6 +89,7 @@ pub fn build(b: *std.Build) void {
         // main.zig imports build_options; add it for all test modules
         // so the import resolves (harmless for files that don't use it).
         t_mod.addOptions("build_options", opts);
+        t_mod.addImport("zprof", zprof_mod);
         const t = b.addTest(.{
             .root_module = t_mod,
         });
@@ -154,6 +168,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         rel_mod.addOptions("build_options", opts);
+        rel_mod.addImport("zprof", zprof_mod);
 
         const rel_exe = b.addExecutable(.{
             .name = "envless",

@@ -111,6 +111,31 @@ echo "v" | zig build run -- set TEST
 For repeated dev cycles, `zig build` plus `./zig-out/bin/envless` is
 faster because there's no compile-per-invocation.
 
+### Memory profiling
+
+`zig build -Dzprof` wraps the process allocator (`std.process.Init.gpa`)
+with [zprof](https://github.com/andrvv/zprof) and writes a one-line
+summary to stderr on exit:
+
+```
+envless[zprof]: allocs=2 frees=2 allocated=70B freed=70B live=0B peak=70B
+```
+
+If bytes are still live at exit, a second line gives the magnitude:
+
+```
+envless[zprof]: LEAK 1 allocation(s), 32B still live at exit
+```
+
+The flag is off by default, so normal and release builds are unchanged.
+It exists because `main` terminates with `std.process.exit`, which skips
+the leak check the standard library runs in `std/start.zig` — without
+this, envless has no leak signal in any build mode. zprof counts bytes
+and operations only; it records no call sites, so treat the report as a
+magnitude signal and reach for a debugger, `leaks`, or `valgrind` to find
+the site. Upstream measures roughly +27% overhead with every metric on:
+fine for a debug loop, not something to ship.
+
 ### Docs site
 
 The docs site (this site) lives at the repo root and is an Astro 5 +
@@ -142,7 +167,7 @@ real binary and shells out.
 
 ```bash
 cd zig
-zig build test        # 75 inline unit tests
+zig build test        # inline unit tests (every module)
 zig build e2e         # 18 end-to-end tests against the built binary
 ```
 

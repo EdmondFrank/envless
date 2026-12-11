@@ -35,6 +35,16 @@ jobs:
         working-directory: zig
         run: zig build test
 
+      # Compiles and exercises the zprof path (src/prof.zig). The grep is the
+      # assertion: a silent profiler is a broken profiler.
+      - name: zig build test (zprof)
+        working-directory: zig
+        run: |
+          zig build -Dzprof test
+          zig build -Dzprof
+          zig-out/bin/envless --version 2>zprof.out
+          grep -q 'envless\[zprof\]: allocs=' zprof.out
+
       - name: zig build (release binary)
         working-directory: zig
         run: |

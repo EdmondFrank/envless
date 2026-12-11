@@ -93,6 +93,21 @@ daemon/MCP socket path is only exercised by the Linux-gated e2e, so it went unno
 natively on macOS 26 (Tahoe) with Zig 0.17.0. No Docker/OrbStack workaround
 needed.
 
+`zig build -Dzprof` (off by default) wraps the process allocator with
+[zprof](https://github.com/andrvv/zprof) via `src/prof.zig` and prints an
+allocation/leak summary to stderr at exit. This is the **only** leak signal
+available: `main` ends with `std.process.exit`, which skips the
+`defer safe_allocator.deinit()` leak check in `std/start.zig`. `main` also
+allocates `argv` from `init.arena` rather than the GPA for the same reason —
+a GPA allocation there would never be freed and would show up as a false leak.
+
+Note: zprof fetches a tarball through Zig's HTTP client, which ignores
+`https_proxy`/`HTTPS_PROXY`. On a machine that only reaches the network via a
+proxy, seed the cache first: `curl -LO <url>` then
+`zig fetch --save=zprof ./<file>.tar.gz`, and keep the hash in
+`build.zig.zon` (the hash is content-based, so the `.url` can stay the GitHub
+archive).
+
 ## Bash exception: bench/run.sh
 
 The repo is otherwise full-Zig (e2e harness, build, release, CI all in

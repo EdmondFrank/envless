@@ -3,7 +3,12 @@
     .fingerprint = 0xf27c8cba7717b18f,
     .version = "0.1.0",
     .minimum_zig_version = "0.17.0",
-    .dependencies = .{},
+    .dependencies = .{
+        .zprof = .{
+            .url = "https://github.com/andrvv/zprof/archive/v5.0.0.tar.gz",
+            .hash = "zprof-5.0.0-Z3ILTWTMAACWzjZ05ez_Iy8XVlq5y_crSzoi8-o6sHMe",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
