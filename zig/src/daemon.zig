@@ -546,21 +546,43 @@ fn serveExec(a: std.mem.Allocator, io: std.Io, cache: *Cache, stream: std.Io.net
     mr.init(a, io, mr_buffer.toStreams(), &.{ stdout_file, stderr_file });
     defer mr.deinit();
 
+    // Never ship a decrypted secret back to the IPC client: mask each chunk on
+    // the way into the capture buffer, so the plaintext is transient and no
+    // second full-size copy of it ever exists.
+    var masker = try redact.Masker.init(a, &entry.map.inner);
+    defer masker.deinit();
+    var stdout_out: std.Io.Writer.Allocating = .init(a);
+    defer stdout_out.deinit();
+    var stderr_out: std.Io.Writer.Allocating = .init(a);
+    defer stderr_out.deinit();
+    var out_mask = masker.stream(a);
+    defer out_mask.deinit();
+    var err_mask = masker.stream(a);
+    defer err_mask.deinit();
+
     const stdout_reader = mr.reader(0);
     const stderr_reader = mr.reader(1);
 
     while (mr.fill(64, .none)) |_| {
-        if (stdout_reader.buffered().len > 16 * 1024 * 1024) {
-            const payload = try ipc.errPayload(a, "output_too_large", "stdout exceeds 16MB limit");
-            const resp = try ipc.encodeErr(a, payload);
-            try streamWriteAll(io, stream, resp);
-            return;
+        if (stdout_reader.bufferedLen() != 0) {
+            if (stdout_out.written().len > 16 * 1024 * 1024) {
+                const payload = try ipc.errPayload(a, "output_too_large", "stdout exceeds 16MB limit");
+                const resp = try ipc.encodeErr(a, payload);
+                try streamWriteAll(io, stream, resp);
+                return;
+            }
+            try out_mask.feed(&stdout_out.writer, stdout_reader.buffered());
+            stdout_reader.tossBuffered();
         }
-        if (stderr_reader.buffered().len > 16 * 1024 * 1024) {
-            const payload = try ipc.errPayload(a, "output_too_large", "stderr exceeds 16MB limit");
-            const resp = try ipc.encodeErr(a, payload);
-            try streamWriteAll(io, stream, resp);
-            return;
+        if (stderr_reader.bufferedLen() != 0) {
+            if (stderr_out.written().len > 16 * 1024 * 1024) {
+                const payload = try ipc.errPayload(a, "output_too_large", "stderr exceeds 16MB limit");
+                const resp = try ipc.encodeErr(a, payload);
+                try streamWriteAll(io, stream, resp);
+                return;
+            }
+            try err_mask.feed(&stderr_out.writer, stderr_reader.buffered());
+            stderr_reader.tossBuffered();
         }
     } else |err| switch (err) {
         error.EndOfStream => {},
@@ -569,22 +591,15 @@ fn serveExec(a: std.mem.Allocator, io: std.Io, cache: *Cache, stream: std.Io.net
 
     try mr.checkAnyError();
 
+    try out_mask.finish(&stdout_out.writer);
+    try err_mask.finish(&stderr_out.writer);
+
     const term = child.wait(io) catch |err| {
         const payload = try ipc.errPayload(a, "wait_failed", @errorName(err));
         const resp = try ipc.encodeErr(a, payload);
         try streamWriteAll(io, stream, resp);
         return;
     };
-
-    const stdout_data = try mr.toOwnedSlice(0);
-    const stderr_data = try mr.toOwnedSlice(1);
-
-    // Never ship a decrypted secret back to the IPC client: mask every
-    // known value in both captured streams.
-    var masker = try redact.Masker.init(a, &entry.map.inner);
-    defer masker.deinit();
-    const stdout_masked = try masker.redact(a, stdout_data);
-    const stderr_masked = try masker.redact(a, stderr_data);
 
     var exit_code: i64 = -1;
     switch (term) {
@@ -595,9 +610,9 @@ fn serveExec(a: std.mem.Allocator, io: std.Io, cache: *Cache, stream: std.Io.net
     var buf: std.ArrayList(u8) = .empty;
     defer buf.deinit(a);
     try buf.print(a, "{{\"exit_code\":{d},\"stdout\":", .{exit_code});
-    try jsonString(a, &buf, stdout_masked);
+    try jsonString(a, &buf, stdout_out.written());
     try buf.appendSlice(a, ",\"stderr\":");
-    try jsonString(a, &buf, stderr_masked);
+    try jsonString(a, &buf, stderr_out.written());
     try buf.append(a, '}');
     const resp = try ipc.encodeOk(a, buf.items);
     try streamWriteAll(io, stream, resp);

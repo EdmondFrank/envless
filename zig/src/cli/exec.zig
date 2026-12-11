@@ -31,14 +31,10 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
 
     var rest: std.ArrayList([]const u8) = .empty;
     defer rest.deinit(ctx.allocator);
-    const no_mask = try root.popBoolFlag(ctx.allocator, exec_flags, "--no-mask", &rest);
-
-    var rest2: std.ArrayList([]const u8) = .empty;
-    defer rest2.deinit(ctx.allocator);
-    const env_opt = try root.popStringFlag(ctx.allocator, rest.items, "--env", &rest2);
+    const env_opt = try root.popStringFlag(ctx.allocator, exec_flags, "--env", &rest);
     const env = env_opt orelse "dev";
 
-    if (rest2.items.len != 0) {
+    if (rest.items.len != 0) {
         try ctx.errWriteAll("envless: exec: unexpected positional args before --\n");
         try ctx.errWriteAll("Run `envless exec -h` for help.\n");
         return 2;
@@ -80,15 +76,16 @@ pub fn run(ctx: *root.Context, args: []const []const u8) !u8 {
     const child_env = try execenv.buildEnv(ctx.allocator, parent_view, kv_result.inner);
     defer execenv.freeEnv(ctx.allocator, child_env);
 
-    // Default mode: mask every known secret value in the child's output.
-    // `--no-mask` keeps the old inherit-stdio behaviour for interactive or
-    // TTY-sensitive commands.
+    // Masking is unconditional — there is no opt-out, because the whole point
+    // of `exec` is that a stray `echo $TOKEN` never reaches the terminal.
     var masker = try redact.Masker.init(ctx.allocator, &kv_result.inner);
     defer masker.deinit();
 
     // Run child, piping stdout/stderr through the masker. stdin stays
-    // inherited so interactive prompts still work.
-    const res = (if (no_mask or masker.count() == 0)
+    // inherited so interactive prompts still work. With nothing maskable in
+    // the env the child inherits stdio instead: piping would buy nothing and
+    // would hide the TTY from colour- and pagination-aware programs.
+    const res = (if (masker.count() == 0)
         execenv.run(
             ctx.allocator,
             ctx.io,
@@ -138,12 +135,12 @@ fn printHelp(ctx: *root.Context) !void {
     try w.interface.writeAll("  The child's stdout/stderr are piped through a redactor: any stored\n");
     try w.interface.writeAll("  secret value is replaced with [REDACTED:KEY] before it reaches the\n");
     try w.interface.writeAll("  terminal. stdin stays inherited, so interactive prompts still work.\n");
-    try w.interface.writeAll("  Use --no-mask to inherit stdout/stderr raw (TTY colours intact).\n");
+    try w.interface.writeAll("  Masking cannot be turned off. An env with no maskable value runs\n");
+    try w.interface.writeAll("  with inherited stdio, so TTY-sensitive commands are unaffected.\n");
     try w.interface.writeAll("  The child's exit code is propagated as envless's exit code.\n\n");
 
     try w.interface.print("{s}Flags:{s}\n", .{ b, r });
     try w.interface.writeAll("  --env=NAME      environment to load (default: dev)\n");
-    try w.interface.writeAll("  --no-mask       do not redact secret values from the child's output\n");
     try w.interface.writeAll("  -h, --help      show this help (only if it appears before `--`)\n\n");
 
     try w.interface.print("{s}Examples:{s}\n", .{ b, r });

@@ -309,13 +309,16 @@ test "TestE2E_InitSetExecRoundtrip" {
         try testing.expectEqualStrings("[REDACTED:OPENAI_API_KEY]", trim(out.stdout));
     }
 
-    // 4. exec --no-mask — raw passthrough remains available
+    // 4. there is no opt-out: `--no-mask` is no longer a flag, so it is
+    //    rejected as an unexpected positional before `--`.
     {
-        var out = try runEnvlessOk(a, bin, dir, null, &.{
+        var out = try runEnvless(a, bin, dir, null, &.{
             "exec", "--no-mask", "--", "/bin/sh", "-c", "echo $OPENAI_API_KEY",
         });
         defer out.deinit(a);
-        try testing.expectEqualStrings("sk-test-xyz", trim(out.stdout));
+        try testing.expectEqual(@as(u8, 2), out.code);
+        try testing.expect(std.mem.indexOf(u8, out.stderr, "unexpected positional args") != null);
+        try testing.expectEqualStrings("", trim(out.stdout));
     }
 }
 
@@ -342,22 +345,18 @@ test "TestE2E_MultiEnvIsolation" {
         defer out.deinit(a);
     }
 
-    // --no-mask keeps the raw value, proving per-env isolation.
+    // The selected env's TOKEN is masked while the *other* env's literal value
+    // passes through untouched — that asymmetry is what proves isolation now
+    // that raw output is no longer available.
     {
-        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--no-mask", "--", "/bin/sh", "-c", "echo $TOKEN" });
+        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--", "/bin/sh", "-c", "echo $TOKEN; echo prod-val" });
         defer out.deinit(a);
-        try testing.expectEqualStrings("dev-val", trim(out.stdout));
+        try testing.expectEqualStrings("[REDACTED:TOKEN]\nprod-val", trim(out.stdout));
     }
     {
-        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--env=prod", "--no-mask", "--", "/bin/sh", "-c", "echo $TOKEN" });
+        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--env=prod", "--", "/bin/sh", "-c", "echo $TOKEN; echo dev-val" });
         defer out.deinit(a);
-        try testing.expectEqualStrings("prod-val", trim(out.stdout));
-    }
-    // Default mode: the value never reaches the terminal.
-    {
-        var out = try runEnvless(a, bin, dir, null, &.{ "exec", "--", "/bin/sh", "-c", "echo $TOKEN" });
-        defer out.deinit(a);
-        try testing.expectEqualStrings("[REDACTED:TOKEN]", trim(out.stdout));
+        try testing.expectEqualStrings("[REDACTED:TOKEN]\ndev-val", trim(out.stdout));
     }
 }
 

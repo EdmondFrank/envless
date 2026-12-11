@@ -132,7 +132,7 @@ pub fn run(
 ///
 /// Unlike `run`, both `stdout` and `stderr` must be present: they are piped
 /// through `Io.File.MultiReader` so neither pipe can fill and deadlock, and
-/// every complete line is forwarded as soon as it is safe to do so.
+/// every chunk is forwarded as soon as it can no longer grow into a secret.
 pub fn runMasked(
     allocator: std.mem.Allocator,
     io: std.Io,

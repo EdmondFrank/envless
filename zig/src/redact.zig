@@ -1,9 +1,12 @@
 //! redact: replace decrypted secret values in process output with
 //! `[REDACTED:KEY]` so `exec` responses never carry plaintext.
 //!
-//! Two shapes share one matcher:
-//!   - `Masker.redact` for captured output (MCP `exec`, daemon IPC `EXEC`)
-//!   - `StreamMasker` for the CLI, which must keep streaming
+//! One scanner, three fronts:
+//!   - `StreamMasker` for output that arrives in chunks — the CLI `exec`
+//!     proxy, and the MCP/daemon capture loops, which mask each chunk on the
+//!     way into their buffers instead of copying the plaintext twice
+//!   - `Masker.writeMasked` for a caller that already owns a writer
+//!   - `Masker.redact` for a finished buffer when allocating is fine
 //!
 //! Matching rules:
 //!   - values shorter than MIN_SECRET_LEN are ignored — masking a one-byte
@@ -77,13 +80,27 @@ pub const Masker = struct {
         return self.entries.len;
     }
 
+    /// Mask every occurrence of a known secret in `input`, writing straight to
+    /// `w`. This is the one-shot form of the streaming masker — both go through
+    /// the same `scan`, so their output is byte-identical.
+    pub fn writeMasked(self: *const Masker, w: *std.Io.Writer, input: []const u8) !void {
+        _ = try self.scan(w, input, true);
+    }
+
     /// Redact every occurrence of a known secret in `input`. Caller owns the
     /// returned slice (allocated with `gpa`).
     pub fn redact(self: *const Masker, gpa: std.mem.Allocator, input: []const u8) ![]u8 {
         var out: std.Io.Writer.Allocating = .init(gpa);
         errdefer out.deinit();
-        _ = try self.scan(&out.writer, input, true);
+        try self.writeMasked(&out.writer, input);
         return try out.toOwnedSlice();
+    }
+
+    /// Streaming masker over this set: feed chunks as they arrive, `finish`
+    /// once the stream ends. Holds back only bytes that could still grow into
+    /// a stored value.
+    pub fn stream(self: *const Masker, gpa: std.mem.Allocator) StreamMasker {
+        return StreamMasker.init(gpa, self);
     }
 
     fn matchAt(self: *const Masker, buf: []const u8) ?Entry {
@@ -319,4 +336,53 @@ test "stream masker forwards non-secret output immediately" {
     try testing.expect(out.written().len > 0);
     try sm.finish(&out.writer);
     try testing.expectEqualStrings("hello world, this is a long line", out.written());
+}
+
+test "writeMasked matches redact byte for byte" {
+    var t = try TestMap.init(&.{ .{ "TOKEN", "secret-value" }, .{ "SHORT", "abcd" } });
+    defer t.deinit();
+    var m = try Masker.init(testing.allocator, &t.map);
+    defer m.deinit();
+
+    const input = "a secret-value b abcd c";
+
+    const want = try m.redact(testing.allocator, input);
+    defer testing.allocator.free(want);
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try m.writeMasked(&out.writer, input);
+    try testing.expectEqualStrings(want, out.written());
+}
+
+test "streaming the same bytes in arbitrary chunks matches redact" {
+    var t = try TestMap.init(&.{
+        .{ "TOKEN", "secret-value" },
+        .{ "SHORT", "abcd" },
+        .{ "LONG", "abcdefgh" },
+    });
+    defer t.deinit();
+    var m = try Masker.init(testing.allocator, &t.map);
+    defer m.deinit();
+
+    // The trailing "abc" is a prefix of both abcd-style entries: it has to be
+    // held back mid-stream and only flushed (unmasked) by `finish`.
+    const input = "x secret-value y abcdefgh z abcd w ab abc";
+    const want = try m.redact(testing.allocator, input);
+    defer testing.allocator.free(want);
+
+    for ([_]usize{ 1, 2, 3, 7, 64 }) |step| {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        var sm = m.stream(testing.allocator);
+        defer sm.deinit();
+
+        var i: usize = 0;
+        while (i < input.len) : (i += step) {
+            const end = @min(i + step, input.len);
+            try sm.feed(&out.writer, input[i..end]);
+        }
+        try sm.finish(&out.writer);
+        try testing.expectEqualStrings(want, out.written());
+    }
 }

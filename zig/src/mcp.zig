@@ -775,29 +775,46 @@ fn runExecWithTimeout(
         }
     }
 
-    var stdout_buf: std.ArrayList(u8) = .empty;
-    defer stdout_buf.deinit(a);
-    var stderr_buf: std.ArrayList(u8) = .empty;
-    defer stderr_buf.deinit(a);
+    // Drain both pipes concurrently — a sequential read deadlocks a child that
+    // fills stderr while stdout is still open — and mask each chunk on the way
+    // into its capture buffer, so plaintext never lands in a second full copy.
+    const stdout_file = child.stdout orelse return toolErrorResponse(a, id, "spawn failed: stdout pipe not available");
+    const stderr_file = child.stderr orelse return toolErrorResponse(a, id, "spawn failed: stderr pipe not available");
 
-    if (child.stdout) |so| {
-        var r_buf: [4096]u8 = undefined;
-        var sr = so.reader(io, &r_buf);
-        while (true) {
-            const n = sr.interface.readSliceShort(&r_buf) catch break;
-            if (n == 0) break;
-            try stdout_buf.appendSlice(a, r_buf[0..n]);
+    var mr_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var mr: std.Io.File.MultiReader = undefined;
+    mr.init(a, io, mr_buffer.toStreams(), &.{ stdout_file, stderr_file });
+    defer mr.deinit();
+
+    var stdout_out: std.Io.Writer.Allocating = .init(a);
+    defer stdout_out.deinit();
+    var stderr_out: std.Io.Writer.Allocating = .init(a);
+    defer stderr_out.deinit();
+
+    var out_mask = masker.stream(a);
+    defer out_mask.deinit();
+    var err_mask = masker.stream(a);
+    defer err_mask.deinit();
+
+    while (mr.fill(64, .none)) |_| {
+        const so = mr.reader(0);
+        if (so.bufferedLen() != 0) {
+            try out_mask.feed(&stdout_out.writer, so.buffered());
+            so.tossBuffered();
         }
-    }
-    if (child.stderr) |se| {
-        var r_buf: [4096]u8 = undefined;
-        var sr = se.reader(io, &r_buf);
-        while (true) {
-            const n = sr.interface.readSliceShort(&r_buf) catch break;
-            if (n == 0) break;
-            try stderr_buf.appendSlice(a, r_buf[0..n]);
+        const se = mr.reader(1);
+        if (se.bufferedLen() != 0) {
+            try err_mask.feed(&stderr_out.writer, se.buffered());
+            se.tossBuffered();
         }
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        else => |e| return e,
     }
+    try mr.checkAnyError();
+
+    try out_mask.finish(&stdout_out.writer);
+    try err_mask.finish(&stderr_out.writer);
 
     const term = child.wait(io) catch |err| {
         const msg = try std.fmt.allocPrint(a, "wait failed: {s}", .{@errorName(err)});
@@ -813,8 +830,8 @@ fn runExecWithTimeout(
 
     const payload = try obj(a, &.{
         .{ "exit_code", int(exit_code) },
-        .{ "stdout", str(try masker.redact(a, stdout_buf.items)) },
-        .{ "stderr", str(try masker.redact(a, stderr_buf.items)) },
+        .{ "stdout", str(stdout_out.written()) },
+        .{ "stderr", str(stderr_out.written()) },
     });
     const text = try jsonStrAlloc(a, payload);
     return toolTextResponse(a, id, text);

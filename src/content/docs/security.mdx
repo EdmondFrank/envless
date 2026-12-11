@@ -505,13 +505,16 @@ operators most often break the model.
 cannot leak:
 
 - **CLI:** `envless exec` pipes the child's stdout/stderr through a
-  redactor by default. Every stored secret value of 4+ bytes is
-  replaced with `[REDACTED:KEY]` before it is written to the terminal.
-  `stdin` stays inherited, so interactive prompts still work.
-  `--no-mask` restores raw inherit-stdio for TTY-sensitive commands.
+  redactor — there is no opt-out flag. Every stored secret value of 4+
+  bytes is replaced with `[REDACTED:KEY]` before it is written to the
+  terminal. `stdin` stays inherited, so interactive prompts still work.
+  An env with nothing maskable runs with inherited stdio, so
+  TTY-sensitive commands still see a terminal.
 - **MCP `exec` / daemon `EXEC`:** the captured `stdout` and `stderr`
   fields are always masked — no opt-out, because the response is
-  destined for an agent transcript or log sink.
+  destined for an agent transcript or log sink. Both mask each chunk as
+  it leaves the child's pipe, so the plaintext is never held in a
+  second full-size buffer.
 
 Matching is byte-exact and longest-value-first (a secret containing
 another is masked whole); values shorter than 4 bytes are skipped;

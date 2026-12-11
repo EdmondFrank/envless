@@ -126,7 +126,6 @@ terminal.
 | Flag | Default | Description |
 |---|---|---|
 | `--env` | `dev` | Target environment. |
-| `--no-mask` | `false` | Inherit stdout/stderr raw: no redaction, TTY colours intact. |
 
 The `--` separator is conventional but not strictly required by the
 envless dispatcher; include it to avoid ambiguity with envless's own
@@ -153,13 +152,14 @@ is scrubbed.
 ```bash
 $ envless exec -- /bin/sh -c 'echo $OPENAI_API_KEY'
 [REDACTED:OPENAI_API_KEY]
-
-$ envless exec --no-mask -- /bin/sh -c 'echo $OPENAI_API_KEY'
-sk-live-...
 ```
 
-Use `--no-mask` when byte-for-byte passthrough matters (binary output,
-terminal UI, programs that require a TTY on stdout).
+Masking cannot be turned off. Only an env with nothing maskable — no
+secrets, or every value under 4 bytes — runs with inherited stdio, and
+that is what keeps TTY-sensitive commands (colour, pagination) working.
+A child that transforms a secret (`base64`, hashing, slicing) produces
+output the redactor cannot recognise; masking is a safety net, not a
+guarantee.
 
 ### `envless migrate FILE`
 
